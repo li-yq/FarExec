@@ -12,7 +12,12 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const defaultRequestTimeout = 15 * time.Second
+const (
+	defaultRequestTimeout = 15 * time.Second
+	defaultPollWait       = 5 * time.Second
+	defaultYieldTime      = 10 * time.Second
+	defaultMaxYieldTime   = 5 * time.Minute
+)
 
 type remoteConfig struct {
 	Transport   string   `toml:"transport"`
@@ -25,7 +30,13 @@ type config struct {
 	Remotes map[string]remoteConfig `toml:"remotes"`
 	RPC     struct {
 		RequestTimeoutMS *int64 `toml:"request_timeout_ms"`
+		PollWaitMS       *int64 `toml:"poll_wait_ms"`
 	} `toml:"rpc"`
+	Tools struct {
+		DefaultYieldTimeMS *int64 `toml:"default_yield_time_ms"`
+		MaxYieldTimeMS     *int64 `toml:"max_yield_time_ms"`
+	} `toml:"tools"`
+	pollWait, defaultYield, maxYield time.Duration
 }
 
 func readConfig(path string, dst any) error {
@@ -59,14 +70,37 @@ func loadConfig(path string) (config, time.Duration, error) {
 			return cfg, 0, fmt.Errorf("remote %q: invalid command prefix", alias)
 		}
 	}
-	timeout := defaultRequestTimeout
-	if ms := cfg.RPC.RequestTimeoutMS; ms != nil {
-		if *ms <= 0 || *ms > math.MaxInt64/int64(time.Millisecond) {
-			return cfg, 0, errors.New("rpc.request_timeout_ms must be a positive duration in milliseconds")
+	timeout, err := durationSetting("rpc.request_timeout_ms", cfg.RPC.RequestTimeoutMS, defaultRequestTimeout, 1)
+	if err != nil {
+		return cfg, 0, err
+	}
+	for _, setting := range []struct {
+		name     string
+		ms       *int64
+		fallback time.Duration
+		minMS    int64
+		out      *time.Duration
+	}{
+		{"rpc.poll_wait_ms", cfg.RPC.PollWaitMS, defaultPollWait, 1, &cfg.pollWait},
+		{"tools.default_yield_time_ms", cfg.Tools.DefaultYieldTimeMS, defaultYieldTime, 0, &cfg.defaultYield},
+		{"tools.max_yield_time_ms", cfg.Tools.MaxYieldTimeMS, defaultMaxYieldTime, 0, &cfg.maxYield},
+	} {
+		*setting.out, err = durationSetting(setting.name, setting.ms, setting.fallback, setting.minMS)
+		if err != nil {
+			return cfg, 0, err
 		}
-		timeout = time.Duration(*ms) * time.Millisecond
 	}
 	return cfg, timeout, nil
+}
+
+func durationSetting(name string, ms *int64, fallback time.Duration, minMS int64) (time.Duration, error) {
+	if ms == nil {
+		return fallback, nil
+	}
+	if *ms < minMS || *ms > math.MaxInt64/int64(time.Millisecond) {
+		return 0, fmt.Errorf("%s must be a duration in milliseconds of at least %d within the supported range", name, minMS)
+	}
+	return time.Duration(*ms) * time.Millisecond, nil
 }
 
 func parseTarget(raw string) (resource.URI, error) {

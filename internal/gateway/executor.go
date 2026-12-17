@@ -7,8 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"unicode/utf8"
 
+	"farexec/internal/instance"
+	"farexec/internal/local"
 	"farexec/internal/rpc"
 )
 
@@ -18,12 +21,15 @@ type describeResult struct {
 	Instructions *string `json:"instructions"`
 }
 
-// ServeExecutor serves discovery requests using the executor's configuration.
+// ServeExecutor serves requests using the executor's configuration.
 func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer) error {
 	var cfg struct {
 		Server struct {
 			Instructions string `toml:"instructions"`
 		} `toml:"server"`
+		Isolation map[string]any `toml:"isolation"`
+		Execution map[string]any `toml:"execution"`
+		Executors map[string]any `toml:"executors"`
 	}
 	if err := readConfig(path, &cfg); err != nil {
 		return err
@@ -35,18 +41,47 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 	if !filepath.IsAbs(instructions) {
 		instructions = filepath.Join(filepath.Dir(path), instructions)
 	}
-	return rpc.Serve(ctx, in, out, func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		if method != "describe" {
+	var store *instance.Store
+	var manager *local.Manager
+	var closeJobs func()
+	if cfg.Isolation != nil || cfg.Execution != nil || cfg.Executors != nil {
+		var err error
+		store, err = instance.Open(path)
+		if err != nil {
+			return err
+		}
+		manager = local.New(store)
+		closeJobs = sync.OnceFunc(manager.Close)
+		defer closeJobs()
+	}
+	return rpc.ServeWithInputDone(ctx, in, out, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "describe":
+			if len(params) != 0 {
+				var object map[string]json.RawMessage
+				if err := json.Unmarshal(params, &object); err != nil || object == nil || len(object) != 0 {
+					return nil, rpc.PublicError("describe params must be an empty object")
+				}
+			}
+			return readInstructions(instructions)
+		case "instance.create", "instance.list", "instance.update", "instance.archive":
+			if store == nil {
+				return nil, rpc.ErrMethodNotFound
+			}
+			result, err := store.Handle(method, params)
+			if err != nil {
+				return nil, rpc.PublicError(err.Error())
+			}
+			return result, nil
+		case "exec.start", "exec.poll", "exec.cancel", "exec.list":
+			if manager == nil {
+				return nil, rpc.ErrMethodNotFound
+			}
+			return manager.Handle(ctx, method, params)
+		default:
 			return nil, rpc.ErrMethodNotFound
 		}
-		if len(params) != 0 {
-			var object map[string]json.RawMessage
-			if err := json.Unmarshal(params, &object); err != nil || object == nil || len(object) != 0 {
-				return nil, errors.New("describe params must be an empty object")
-			}
-		}
-		return readInstructions(instructions)
-	})
+	}, closeJobs)
 }
 
 func readInstructions(path string) (describeResult, error) {

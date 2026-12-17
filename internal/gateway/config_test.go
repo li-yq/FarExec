@@ -20,6 +20,9 @@ func TestLoadConfig(t *testing.T) {
 		{name: "prefix required", input: "[remotes.alpha]\nescape = 'none'", wantError: "command prefix"},
 		{name: "alias invalid", input: "[remotes.Alpha]\ncommand = ['farexec']\nescape = 'none'", wantError: "alias"},
 		{name: "timeout invalid", input: "[rpc]\nrequest_timeout_ms = 0", wantError: "request_timeout_ms"},
+		{name: "poll wait invalid", input: "[rpc]\npoll_wait_ms = 0", wantError: "poll_wait_ms"},
+		{name: "default yield invalid", input: "[tools]\ndefault_yield_time_ms = -1", wantError: "default_yield_time_ms"},
+		{name: "max yield overflow", input: "[tools]\nmax_yield_time_ms = 9223372036854775807", wantError: "max_yield_time_ms"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -35,5 +38,17 @@ func TestLoadConfig(t *testing.T) {
 				t.Fatalf("expected timeout %v, got %v, %v", test.wantTimeout, timeout, err)
 			}
 		})
+	}
+}
+
+func TestLoadPollingSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	input := "[rpc]\nrequest_timeout_ms = 350\npoll_wait_ms = 200\n[tools]\ndefault_yield_time_ms = 0\nmax_yield_time_ms = 500"
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, timeout, err := loadConfig(path)
+	if err != nil || timeout != 350*time.Millisecond || cfg.pollWait != 200*time.Millisecond || cfg.defaultYield != 0 || cfg.maxYield != 500*time.Millisecond {
+		t.Fatalf("unexpected wait settings: %+v timeout=%v err=%v", cfg, timeout, err)
 	}
 }
