@@ -5,9 +5,73 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestFileCommandLockAndMounts(t *testing.T) {
+	const name = "sample"
+	s, _, config := testStore(t, "/project/data")
+	handle(t, s, "instance.create", `{"name":"sample"}`)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	if err := os.Symlink(binary, filepath.Join(binDir, "bwrap")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	check := func(write bool, bind string) func() {
+		t.Helper()
+		cmd, release, err := s.FileCommand(name, write)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		want := []string{bind, "3", s.workdir, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath,
+			"--chdir", s.workdir, "--", fileHelperPath, "fs-helper"}
+		if len(cmd.ExtraFiles) != 2 || len(cmd.Args) < len(want) || !slices.Equal(cmd.Args[len(cmd.Args)-len(want):], want) {
+			t.Fatalf("unexpected file command: %v (fds: %d)", cmd.Args, len(cmd.ExtraFiles))
+		}
+		return release
+	}
+	release := check(true, "--bind-fd")
+	check(false, "--ro-bind-fd")()
+	child := exec.CommandContext(t.Context(), binary, "-test.run=^TestFileCommandLockProcess$", "-test.timeout=10s")
+	child.Env = append(os.Environ(), "FAREXEC_TEST_FILE_LOCK_CONFIG="+config)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("writer lock in second process: %q (%v)", out, err)
+	}
+	if _, err := s.Handle("instance.archive", []byte(`{"instance":"sample"}`)); !errors.Is(err, errBusy) {
+		t.Fatalf("archive during write: %v", err)
+	}
+	release()
+	check(true, "--bind-fd")()
+	handle(t, s, "instance.archive", `{"instance":"sample"}`)
+	check(false, "--ro-bind-fd")()
+	if _, _, err := s.FileCommand(name, true); !errors.Is(err, errArchived) {
+		t.Fatalf("archived write: %v", err)
+	}
+}
+
+func TestFileCommandLockProcess(t *testing.T) {
+	config := os.Getenv("FAREXEC_TEST_FILE_LOCK_CONFIG")
+	if config == "" {
+		t.Skip("file lock subprocess helper")
+	}
+	s, err := Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, release, err := s.FileCommand("sample", true); !errors.Is(err, ErrFileBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("expected writer contention across processes, got %v", err)
+	}
+}
 
 func TestBwrapCommand(t *testing.T) {
 	if os.Getenv("FAREXEC_TEST_BWRAP") != "1" {

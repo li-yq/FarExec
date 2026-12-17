@@ -17,6 +17,7 @@ const (
 	workspaceName = "workspace"
 	activityLock  = ".activity.lock"
 	metadataLock  = ".metadata.lock"
+	fileWriteLock = ".file-write.lock"
 	createLock    = ".create.lock"
 )
 

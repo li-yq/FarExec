@@ -10,6 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const fileHelperPath = "/tmp/.farexec-fs-helper"
+
 // Command prepares the sandbox. The caller must release it after waiting for
 // the command, or immediately if it decides not to start it or startup fails.
 func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(), error) {
@@ -27,21 +29,39 @@ func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(),
 			return nil, nil, errors.New("program arguments cannot contain NUL")
 		}
 	}
+	return s.command(name, workdir, argv, false, true)
+}
+
+// FileCommand prepares the sandboxed helper. A busy writer may be retried
+// until the caller's deadline. The caller releases the locks after waiting.
+func (s *Store) FileCommand(name string, write bool) (*exec.Cmd, func(), error) {
+	return s.command(name, s.workdir, []string{fileHelperPath, "fs-helper"}, true, write)
+}
+
+// IsFileHelper checks that the helper is the sandbox's PID 1 and is mounted read-only.
+func IsFileHelper() bool {
+	if os.Getpid() != 1 {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil || exe != fileHelperPath {
+		return false
+	}
+	var fs unix.Statfs_t
+	return unix.Statfs("/proc/self/exe", &fs) == nil && fs.Flags&unix.ST_RDONLY != 0
+}
+
+func (s *Store) command(name, workdir string, argv []string, helper, write bool) (*exec.Cmd, func(), error) {
 	dir, err := s.openInstance(name)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer dir.Close()
-	active, err := lock(dir, activityLock, 0, unix.LOCK_SH)
-	if err != nil {
-		return nil, nil, err
-	}
-	var workspace *os.File
+	var files []*os.File
 	release := sync.OnceFunc(func() {
-		if workspace != nil {
-			_ = workspace.Close()
+		for _, file := range files {
+			_ = file.Close()
 		}
-		_ = active.Close()
 	})
 	ready := false
 	defer func() {
@@ -49,17 +69,43 @@ func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(),
 			release()
 		}
 	}()
+	if write {
+		mode := unix.LOCK_SH
+		if helper {
+			mode |= unix.LOCK_NB
+		}
+		active, err := lock(dir, activityLock, 0, mode)
+		if helper && errors.Is(err, errBusy) {
+			return nil, nil, ErrFileBusy
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		files = append(files, active)
+	}
 	m, err := readMetadata(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	if m.Archived {
+	if write && m.Archived {
 		return nil, nil, errArchived
 	}
-	workspace, err = openAt(dir, workspaceName, unix.O_RDONLY|unix.O_DIRECTORY)
+	if helper && write {
+		guard, err := lock(dir, fileWriteLock, unix.O_CREAT, unix.LOCK_EX|unix.LOCK_NB)
+		if errors.Is(err, errBusy) {
+			return nil, nil, ErrFileBusy
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		files = append(files, guard)
+	}
+	workspace, err := openAt(dir, workspaceName, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
 		return nil, nil, errors.New("cannot open instance workspace")
 	}
+	files = append(files, workspace)
+	extraFiles := []*os.File{workspace}
 
 	args := []string{
 		"--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
@@ -72,15 +118,29 @@ func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(),
 		"--ro-bind-try", "/lib", "/lib",
 		"--ro-bind-try", "/lib64", "/lib64",
 		"--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev",
-		"--bind-fd", "3", s.workdir,
-		"--chdir", workdir, "--",
 	}
+	bind := "--ro-bind-fd"
+	if write {
+		bind = "--bind-fd"
+	}
+	args = append(args, bind, "3", s.workdir)
+	if helper {
+		fd, err := unix.Open("/proc/self/exe", unix.O_PATH|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, nil, errors.New("cannot open file helper executable")
+		}
+		exe := os.NewFile(uintptr(fd), "file helper executable")
+		files = append(files, exe)
+		extraFiles = append(extraFiles, exe)
+		args = append(args, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath)
+	}
+	args = append(args, "--chdir", workdir, "--")
 	cmd := exec.Command("bwrap", append(args, argv...)...)
 	if cmd.Err != nil {
 		return nil, nil, errors.New("bwrap is unavailable")
 	}
 	cmd.Env = []string{}
-	cmd.ExtraFiles = []*os.File{workspace}
+	cmd.ExtraFiles = extraFiles
 	ready = true
 	return cmd, release, nil
 }

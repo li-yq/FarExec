@@ -33,6 +33,9 @@ var (
 	errBusy        = errors.New("instance is busy")
 )
 
+// ErrFileBusy indicates transient contention preparing a file write helper.
+var ErrFileBusy = errors.New("instance is busy")
+
 func validName(name string) bool {
 	u, err := resource.Parse("remote://" + name + "@instance")
 	return err == nil && u.Instance == name && u.Remote == "instance" && u.Path == ""

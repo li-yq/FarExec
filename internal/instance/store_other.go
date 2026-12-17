@@ -20,3 +20,9 @@ func (s *Store) change(string, *string) (record, error) { return record{}, errUn
 func (s *Store) Command(string, string, []string) (*exec.Cmd, func(), error) {
 	return nil, nil, errUnsupported
 }
+
+func (s *Store) FileCommand(string, bool) (*exec.Cmd, func(), error) {
+	return nil, nil, errUnsupported
+}
+
+func IsFileHelper() bool { return false }
