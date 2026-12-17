@@ -11,6 +11,9 @@ import (
 	"unicode/utf8"
 )
 
+// ErrRequestTooLarge identifies an encoded request rejected before any bytes were sent.
+var ErrRequestTooLarge = fmt.Errorf("rpc: request too large: %w", errLineTooLong)
+
 var errInvalidResponse = errors.New("rpc: invalid JSON-RPC response on stdout")
 
 type callReply struct {
@@ -88,6 +91,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 		Method:  &method,
 		Params:  encoded,
 	})
+	if err == errLineTooLong {
+		return ErrRequestTooLarge
+	}
 	if err != nil {
 		return err
 	}

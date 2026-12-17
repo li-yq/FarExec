@@ -262,8 +262,11 @@ func TestOversizeMessagesLeaveConnectionUsable(t *testing.T) {
 	c := NewClient(responses, send)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := c.Call(ctx, "describe", []string{strings.Repeat("x", maxLine)}, nil); err != errLineTooLong {
+	if err := c.Call(ctx, "describe", []string{strings.Repeat("x", maxLine)}, nil); !errors.Is(err, ErrRequestTooLarge) || !errors.Is(err, errLineTooLong) {
 		t.Fatalf("oversized request: %v", err)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("oversized request reached the handler: %d calls", n)
 	}
 	if err := c.Call(ctx, "big", nil, nil); err != errLineTooLong {
 		t.Fatalf("oversized response: %v", err)
