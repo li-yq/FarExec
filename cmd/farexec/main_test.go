@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -114,8 +115,16 @@ description = "Healthy endpoint"
 	cmd.Env = append(os.Environ(), "HOME="+dir)
 	ctx, session := connectGateway(t, cmd)
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "remote_list" {
+	if err != nil {
 		t.Fatalf("unexpected tool list: %+v, %v", tools, err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if want := []string{"remote_cancel", "remote_exec", "remote_instance_archive", "remote_instance_create", "remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll"}; !slices.Equal(names, want) {
+		t.Fatalf("unexpected tool list: %v", names)
 	}
 	offline := listRemotes(t, ctx, session, nil)
 	if len(offline) != 3 || offline[0].URI != "remote://alpha" || offline[1].URI != "remote://beta" || offline[2].URI != "remote://zeta" {

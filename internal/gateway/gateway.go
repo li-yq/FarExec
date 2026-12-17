@@ -29,21 +29,25 @@ type listResult struct {
 }
 
 type discovery struct {
-	remotes map[string]remoteConfig
-	timeout time.Duration
-	conns   connections
+	remotes                          map[string]remoteConfig
+	timeout                          time.Duration
+	pollWait, defaultYield, maxYield time.Duration
+	conns                            connections
 }
 
-// Run serves the gateway's discovery tool over MCP stdio.
+// Run serves the gateway tools over MCP stdio.
 func Run(ctx context.Context, configPath string) error {
 	cfg, timeout, err := loadConfig(configPath)
 	if err != nil {
 		return err
 	}
 	d := discovery{
-		remotes: cfg.Remotes,
-		timeout: timeout,
-		conns:   connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
+		remotes:      cfg.Remotes,
+		timeout:      timeout,
+		pollWait:     cfg.pollWait,
+		defaultYield: cfg.defaultYield,
+		maxYield:     cfg.maxYield,
+		conns:        connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
 	}
 	defer d.conns.close()
 
@@ -52,6 +56,8 @@ func Run(ctx context.Context, configPath string) error {
 		Name:        "remote_list",
 		Description: "List configured remotes offline or fetch instructions from one remote.",
 	}, d.list)
+	d.addInstanceTools(server)
+	d.addJobTools(server)
 	err = server.Run(ctx, &mcp.StdioTransport{})
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return nil
