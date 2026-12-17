@@ -1,6 +1,6 @@
 # farexec 多远端执行系统设计草案
 
-**版本** v0.2 · **日期** 2026-12-17 · **状态** 实现前评审
+**版本** v0.3 · **日期** 2026-12-17 · **状态** 分阶段实现中
 
 `farexec` 让 AI 编程助手通过一组 MCP 工具在多台远端主机上执行命令、编辑文件和传输数据。本文面向本地 Gateway、远端 Executor 和执行后端的实现者。各远端可以独立实现相同接口。
 
@@ -97,11 +97,13 @@ local、文件 helper 和 tar 可以直接调用相同的内部执行函数。Sl
 [remotes.alpha]
 transport = "command"
 command = ["ssh", "-T", "alpha", "farexec"]
+escape = "posix"
 description = "用于数据准备的远端。"
 
 [remotes.beta]
 transport = "command"
 command = ["ssh", "-T", "beta", "farexec"]
+escape = "posix"
 description = "支持批处理作业的远端。"
 
 [rpc]
@@ -114,6 +116,23 @@ max_yield_time_ms = 300000
 ```
 
 Gateway 可以直接启动本地命令，也可以经 SSH 启动远端命令。主机、身份、跳板和连接复用交给 OpenSSH 配置。SSH 目标只来自配置，工具参数不能指定任意启动命令。登录脚本应保持非交互 stdout 干净。
+
+**已确定** 每个远端必须显式设置 `escape`。缺失或未知值在加载配置时拒绝。Gateway 始终按原样使用受信任的 `command` 前缀，仅对追加的子命令及每个参数应用以下规则，不根据程序名猜测传输方式。
+
+| `escape` | 追加参数的处理 | 适用条件 |
+|---|---|---|
+| `"none"` | 直接追加原始 argv | 本地程序或保持参数边界的包装器 |
+| `"posix"` | 将每个参数独立引用为一个 POSIX shell 单词 | OpenSSH 或将参数拼接后恰好交给一次兼容 shell 解析的包装器 |
+
+例如直接启动本地 Executor 时可用以下配置。
+
+```toml
+[remotes.dev]
+transport = "command"
+command = ["/usr/local/bin/farexec"]
+escape = "none"
+description = "本机测试环境。"
+```
 
 ### 3.2 远端配置与发现
 
@@ -164,9 +183,9 @@ default = 1
 | `remote://prep@alpha/workspace/src/main.py` | 实例内绝对路径 `/workspace/src/main.py` |
 | `file:///path/to/project` | Gateway 所在环境可访问的本地目录，仅用于传输 |
 
-**路径一致性** 是 Executor 的接口承诺。若实例中的命令报告 `/workspace/src/main.py`，Agent 应能将该路径直接拼到实例 URI 后读写。执行、文件操作和传输应看到同一组持久挂载和权限。每次沙箱独有的 `/tmp` 等临时内容不保证跨调用可见。
+**路径一致性** 是 Executor 的接口承诺。若实例中的命令报告 `/workspace/src/main.py`，Agent 应能按路径段编码后拼到实例 URI 后读写。执行、文件操作和传输应看到同一组持久挂载和权限。每次沙箱独有的 `/tmp` 等临时内容不保证跨调用可见。
 
-**建议** 将远端别名规范为小写，实例名保留大小写。URI 不含密码、端口、查询串或 fragment。按路径段解码一次，拒绝 NUL、编码后的路径分隔符与越界路径。文件列表中的成员是字面文件名，不进行 URI 解码。Gateway 将远端 URI 拆成目标连接、实例名和绝对路径，Executor 无需知道用户给它起的别名。
+**已确定** 远端别名匹配 `[a-z0-9][a-z0-9._-]*`，实例名匹配 `[A-Za-z0-9][A-Za-z0-9._-]*`，均要求整串匹配。路径段按 UTF-8 百分号编码，例如文件名 `a #1%.txt` 写成 `a%20%231%25.txt`。URI 不含密码、端口、查询串或 fragment。按路径段解码一次，拒绝 NUL、编码后的路径分隔符与越界路径。文件列表中的成员是字面文件名，不进行 URI 解码。Gateway 将远端 URI 拆成目标连接、实例名和绝对路径，Executor 无需知道用户给它起的别名。
 
 ### 3.4 信任边界
 
@@ -196,13 +215,13 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 ### 4.1 实例和文件
 
-实例列表和创建使用远端 URI 作为 `target`，更新、归档和命令执行使用实例 URI。实例属于远端，生命周期独立于 Agent 会话。创建或列出实例时返回实例 URI、描述、默认工作目录和归档状态。**建议** 同名创建返回冲突。存在活跃任务时拒绝归档，归档不隐式取消作业或删除文件，保留已有持久作业和日志的查询入口。
+实例列表和创建使用远端 URI 作为 `target`，更新、归档和命令执行使用实例 URI。实例属于远端，生命周期独立于 Agent 会话。创建或列出实例时返回实例 URI、描述、默认工作目录和归档状态。**建议** 同名创建返回冲突。存在活跃任务时拒绝归档，归档不隐式取消作业或删除文件，归档后只允许查询、读取和导出，保留已有持久作业和日志的查询入口。
 
 文件工具使用完整 URI 指定 `path`，支持分页读取、整文件写入和批量文本替换。
 
-- `remote_read` 读取文本或列出目录。建议文本行号从 1 开始，`limit` 表示最多读取的行数。返回版本标识、实际范围和截断提示。大文件与二进制数据使用传输工具。
+- `remote_read` 读取文本或列出目录。建议文本行号从 1 开始，`limit` 表示最多读取的行数。返回版本标识、实际范围和截断提示。版本标识对应整份文件快照。目录按条目分页，返回类型、原始名称和编码后的 URI。对超长单行明确报告超限，大文件与二进制数据使用传输工具。
 - `remote_write` 创建或整体覆盖文件。建议自动创建缺失的父目录，并返回新版本。
-- `remote_edit` 在一份文件快照上匹配所有 `oldText`。要求非空、唯一、精确且互不重叠，任一项失败则整批不写入。成功返回 diff 和新版本。预览模式只返回拟议变化。
+- `remote_edit` 在一份文件快照上匹配所有 `oldText`。要求编辑列表和匹配串非空，匹配唯一、精确且互不重叠，不隐式转换换行符，任一项失败则整批不写入。成功返回 diff 和新版本。预览模式只返回拟议变化。
 
 以下示例在 `alpha` 的 `prep` 实例中预览对示例脚本的两处修改。
 
@@ -217,7 +236,7 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 }
 ```
 
-**建议** 文件版本使用内容摘要。提供 `expected_version` 时，版本冲突应拒绝修改。单文件使用同目录临时文件和原子替换，保留原权限。原子替换只能避免读到半个文件，多写者版本检查与提交之间的互斥仍需另行设计。
+**建议** 文件版本使用内容摘要。写入或编辑的目标为目录或符号链接时拒绝修改。提供 `expected_version` 时，版本冲突应拒绝修改。单文件使用同目录临时文件和原子替换，保留原权限。原子替换只能避免读到半个文件，多写者版本检查与提交之间的互斥仍需另行设计。
 
 ### 4.2 作业 URI 与可见范围
 
@@ -239,7 +258,7 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 | `remote_jobs(target="remote://run@beta")` | 仅该实例，向 `exec.list` 传入实例名 |
 | `remote_jobs()` | 仅当前 Gateway 管理的传输，无远端 RPC |
 
-每页返回任务 URI、状态、实际可见范围和下一页游标，末页无后续游标。远端列表只覆盖可恢复的远端作业和当前 RPC 进程的 local 作业，其他连接的 local 作业不可见。可用 `status` 筛选、`limit` 限制每页条数。续页时保持查询范围和筛选条件不变，传入上页的 `next_cursor` 作为 `cursor`。列表游标与日志游标不可混用。
+无参数时明确标注 `scope=gateway_transfers`。每页返回任务 URI、状态、实际可见范围和下一页游标，末页无后续游标。远端列表只覆盖可恢复的远端作业和当前 RPC 进程的 local 作业，其他连接的 local 作业不可见。可用 `status` 筛选、`limit` 限制每页条数。续页时保持查询范围和筛选条件不变，传入上页的 `next_cursor` 作为 `cursor`。列表游标与日志游标不可混用。
 
 ### 4.3 作业和等待
 
@@ -250,15 +269,15 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 | `yield_time_ms` | Agent 愿意为这次工具调用等待的时间 | 返回已知状态、作业引用和可用输出，保留任务 |
 | `poll_wait_ms` | 单个远端 `exec.poll` 最长等待时间 | 返回最新状态，Gateway 决定是否继续 |
 | `request_timeout_ms` | 单次 RPC 通信的超时保护 | 报告通信超时，作业状态可能仍需查询 |
-| `timeout_ms` | 任务本身的运行期限 | 由支持该约束的远端执行后端实施 |
+| `timeout_ms` | 任务本身的运行期限 | 传入 `exec.start`，后端不支持时拒绝提交 |
 | 调度器 walltime | 集群分配计算资源的使用期限 | 按集群策略处理，经 `options` 传入 |
 
-**建议** `yield_time_ms=0` 表示取得提交或传输启动回执后立即返回。提交本身仍需时间。Gateway 以剩余等待预算决定每一轮 `poll` 的长度，单次 RPC 超时应留出网络和处理余量。Gateway 的工具等待上限应与各 harness 的 MCP 超时相适配，拆分内层等待无法延长外层调用期限。
+**建议** `yield_time_ms=0` 表示取得提交或传输启动回执后立即返回。负值报错，超过上限则按上限等待。提交本身仍需时间。Gateway 以剩余等待预算决定每一轮 `poll` 的长度，单次 RPC 超时应留出网络和处理余量。Gateway 的工具等待上限应与各 harness 的 MCP 超时相适配，拆分内层等待无法延长外层调用期限。
 
 - `wait_for="output"` 在有新输出、传输字节数增加或进入终态时返回。`wait_for="completion"` 可忽略中间日志，等到终态或预算耗尽。两者均应返回可继续查询的结果。
 - 取消工具等待仅停止后续轮询，允许在途请求自行到期。主动终止任务使用 `remote_cancel`。收到取消请求和已确认任务终止应可区分。
 - Gateway 不在没有调用时主动唤醒 Agent。需要恢复监控时，由客户端再次调用 `remote_poll` 或 `remote_jobs`。
-- 命令日志由远端管理。对工具调用方，`cursor` 是不透明的续读位置。只推进到已交付内容的末尾，截断时返回继续读取的标记。作业已结束和日志已读完是两个独立条件。
+- 命令日志由远端管理，首版将 stdout、stderr 汇入同一输出流。对工具调用方，`cursor` 是不透明的续读位置。只推进到已交付内容的末尾，截断时返回继续读取的标记。作业已结束和日志已读完是两个独立条件。只有日志来源已关闭且全部内容已交付时才返回 `output_eof=true`。等待完成期间跳过的内容不得推进调用方的游标。
 
 `remote_transfer` 和传输的 `remote_poll` 由 Gateway 本地执行限时等待，不调用 `exec.poll`。传输进度是累计值，无需传入日志游标。
 
@@ -276,9 +295,9 @@ farexec push --instance ID --base ABSOLUTE_DIR [--overwrite]
 
 常规请求在同一条 RPC 连接上并发执行，通过 JSON-RPC 的 `id` 关联请求和响应，允许乱序返回。读循环不能等待单个长轮询结束后才处理下一条请求。写入同一 stdout 时保持每条消息完整，持续消费 stderr，避免管道写满。
 
-**已有标准与本项目约定** 消息遵循 [JSON-RPC 2.0](https://www.jsonrpc.org/specification)。stdio 使用 UTF-8 JSON Lines，每行一个完整请求或响应。首版只需单请求和响应，不依赖通知、双向调用或 MCP 初始化。RPC stdout 仅承载 JSON，诊断信息写 stderr。明确限制单行消息和工具输出大小，超限给出可操作的错误，避免依赖运行库默认缓冲区大小。
+**已有标准与本项目约定** 消息遵循 [JSON-RPC 2.0](https://www.jsonrpc.org/specification)。stdio 使用 UTF-8 JSON Lines，每行一个完整请求或响应。首版只需单请求和响应，不依赖通知、双向调用或 MCP 初始化。RPC stdout 仅承载 JSON，诊断信息写 stderr。每条编码后的 JSON 消息上限为 4 MiB（不含行分隔符）。双方在发送前检查长度，输出分页须为 JSON 转义和外层字段预留空间。单次请求超时只停止等待该请求，丢弃迟到响应，不重置整条连接或重放请求。底层连接断开或协议损坏时才使该通道失效。
 
-SSH 使用非 PTY 通道。OpenSSH 会把远端命令交给远端 shell 解析。实现需区分本地 argv 和 SSH 远端参数转义，逐参数保留空格、引号和特殊字符。仅用本地参数数组并不能保证远端收到原始文件名。用户提交的 `command` 作为 JSON 数据交由 Executor 在实例内执行。
+SSH 使用非 PTY 通道。OpenSSH 会把远端命令交给远端 shell 解析。实现需区分本地 argv 和 SSH 远端参数转义，逐参数保留空格、引号和特殊字符。按第 3.1 节配置处理，`ssh -T` 只禁用 PTY。POSIX 模式下空串编码为 `''`，字面值 `it's here` 可表示为 `'it'\''s here'`。拒绝含 NUL 的参数。受信任前缀中的远端程序路径及固定参数由管理员负责引用。用户提交的 `command` 作为 JSON 数据交由 Executor 在实例内执行。
 
 ### 5.2 在目标实例提交作业
 
@@ -299,9 +318,9 @@ Gateway 选择 `beta` 的连接，将实例名与命令发送给远端。`exec.s
 
 ```jsonl
 {"jsonrpc":"2.0","id":41,"method":"exec.start","params":{"instance":"run","command":"python src/main.py --config configs/default.yaml","workdir":"/workspace","executor":"batch","options":{"cpus":4}}}
-{"jsonrpc":"2.0","id":41,"result":{"job_id":"j-123","status":"queued","exit_code":null,"output":"","next_cursor":"0"}}
+{"jsonrpc":"2.0","id":41,"result":{"job_id":"j-123","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false}}
 {"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","job_id":"j-123","cursor":"0","wait_ms":900,"wait_for":"output"}}
-{"jsonrpc":"2.0","id":42,"result":{"job_id":"j-123","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6"}}
+{"jsonrpc":"2.0","id":42,"result":{"job_id":"j-123","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false}}
 ```
 
 Gateway 将 `j-123` 组装为作业 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
@@ -360,7 +379,7 @@ JSON-RPC 的 `id` 仅用于关联本次请求和响应。跨连接提交去重�
 
 ### 6.2 数据通道
 
-与 RPC 连接分离，避免大文件阻塞常规请求。以下省略 SSH 连接选项，显示 Gateway 为上例打开的两条通道。
+与 RPC 连接分离，避免大文件阻塞常规请求。以下省略 SSH 连接选项，显示 Gateway 为上例打开的两条通道，图中为转义前的逻辑参数。
 
 ```text
 ssh -T alpha farexec pull --instance prep --base /workspace -- src configs README.md
@@ -431,7 +450,7 @@ Slurm 作业优先考虑基于共享文件系统的持久化方案。下表保�
 
 | 阶段 | 交付范围 | 验收场景 |
 |---|---|---|
-| 1. 通信与发现 | 本地注册、URI、`describe`、RPC 分发 | 离线列出全部描述，指定远端不可达时保留描述并报告错误。同名实例按远端正确路由。长轮询期间短请求可先返回，stdout 污染有明确诊断 |
+| 1. 通信与发现 | 本地注册、URI、`describe`、RPC 分发 | 离线列出全部描述，指定远端不可达时保留描述并报告错误。同名实例按远端正确路由。验证两种转义模式对空串、空格、单引号、换行和 shell 特殊字符的往返，缺少模式时拒绝加载。单次 RPC 超时后同一连接仍可处理新请求。长轮询期间短请求可先返回，stdout 污染有明确诊断 |
 | 2. 实例与 local | bwrap、`farexec exec`、可配置后端 | 无 Slurm 时仅配置 local 即可运行，未知后端被拒绝。等待到期后可继续轮询，断线后旧引用不会误命中新作业 |
 | 3. 调度与查询 | 启用 Slurm、作业恢复、分页与取消 | 验证资源校验、跨实例分页和单实例筛选，标明其他连接的 local 作业不可见。重启 Gateway 后恢复 Slurm 日志，模拟回执丢失不盲目重提，取消后核实终态 |
 | 4. 文件工具 | 实例内读写、分页、批量编辑 | local 和 Slurm 报告的持久文件路径均可直接读取，权限与传输一致。重复匹配、重叠编辑和旧版本请求均不改动原文件 |
