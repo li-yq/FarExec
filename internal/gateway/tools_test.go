@@ -37,6 +37,7 @@ func connectTools(t *testing.T, d *discovery, handlers map[string]testHandler) *
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "gateway-test"}, nil)
 	d.addInstanceTools(server)
+	d.addFileTools(server)
 	d.addJobTools(server)
 	client := mcp.NewClient(&mcp.Implementation{Name: "client-test"}, nil)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
