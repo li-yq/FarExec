@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"farexec/internal/fileservice"
 	"farexec/internal/gateway"
 	"farexec/internal/instance"
 )
@@ -49,6 +50,11 @@ func run(ctx context.Context, args []string) error {
 		configName = "executor.toml"
 	case "exec":
 		configName = "executor.toml"
+	case "fs-helper":
+		if len(args) != 1 {
+			return errors.New("unexpected file helper arguments")
+		}
+		return fileservice.RunHelper(os.Stdin, os.Stdout)
 	default:
 		return errors.New("usage: farexec {gateway|rpc|exec} [--config PATH]")
 	}
