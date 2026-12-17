@@ -1,0 +1,318 @@
+package instance
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"sort"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	metadataName  = "metadata.json"
+	workspaceName = "workspace"
+	activityLock  = ".activity.lock"
+	metadataLock  = ".metadata.lock"
+	createLock    = ".create.lock"
+)
+
+func (s *Store) initRoot() error {
+	root, err := s.openRoot(true)
+	if err != nil {
+		return err
+	}
+	return root.Close()
+}
+
+// Open each directory relative to the previous one. No component can be
+// redirected by a symlink, including during creation of the configured root.
+func (s *Store) openRoot(create bool) (*os.File, error) {
+	const flags = unix.O_CLOEXEC | unix.O_DIRECTORY | unix.O_NOFOLLOW
+	fd, err := unix.Open("/", unix.O_PATH|flags, 0)
+	if err != nil {
+		return nil, errors.New("cannot open instances root")
+	}
+	for component := range strings.SplitSeq(strings.TrimPrefix(s.root, "/"), "/") {
+		if component == "" {
+			continue
+		}
+		next, err := unix.Openat(fd, component, unix.O_PATH|flags, 0)
+		if create && errors.Is(err, unix.ENOENT) {
+			if err = unix.Mkdirat(fd, component, 0700); err == nil || errors.Is(err, unix.EEXIST) {
+				next, err = unix.Openat(fd, component, unix.O_PATH|flags, 0)
+			}
+		}
+		_ = unix.Close(fd)
+		if err != nil {
+			return nil, errors.New("cannot open instances root")
+		}
+		fd = next
+	}
+	root, err := unix.Openat(fd, ".", unix.O_RDONLY|flags, 0)
+	_ = unix.Close(fd)
+	if err != nil {
+		return nil, errors.New("cannot open instances root")
+	}
+	return os.NewFile(uintptr(root), "instances root"), nil
+}
+
+func openAt(dir *os.File, name string, flags int) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func openRegular(dir *os.File, name string, flags int) (*os.File, error) {
+	file, err := openAt(dir, name, flags|unix.O_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	var info unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &info); err != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || info.Nlink > 1 {
+		_ = file.Close()
+		return nil, errors.New("invalid instance storage file")
+	}
+	return file, nil
+}
+
+func lock(dir *os.File, name string, flags, mode int) (*os.File, error) {
+	file, err := openRegular(dir, name, unix.O_RDWR|flags)
+	if err != nil {
+		return nil, errors.New("cannot open instance lock")
+	}
+	for {
+		err = unix.Flock(int(file.Fd()), mode)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = file.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, errBusy
+		}
+		return nil, errors.New("cannot lock instance")
+	}
+	return file, nil
+}
+
+func openInstance(root *os.File, name string) (*os.File, error) {
+	dir, err := openAt(root, name, unix.O_RDONLY|unix.O_DIRECTORY)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, errors.New("cannot open instance directory")
+	}
+	return dir, nil
+}
+
+func (s *Store) openInstance(name string) (*os.File, error) {
+	if !validName(name) {
+		return nil, errInvalidName
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openInstance(root, name)
+}
+
+func readMetadata(dir *os.File) (metadata, error) {
+	file, err := openRegular(dir, metadataName, unix.O_RDONLY)
+	if errors.Is(err, unix.ENOENT) {
+		return metadata{}, errNotFound
+	}
+	if err != nil {
+		return metadata{}, errors.New("cannot open instance metadata")
+	}
+	defer file.Close()
+	var m *metadata
+	data, err := io.ReadAll(file)
+	if err != nil || json.Unmarshal(data, &m) != nil || m == nil {
+		return metadata{}, errors.New("cannot read instance metadata")
+	}
+	return *m, nil
+}
+
+func writeMetadata(dir *os.File, m metadata) error {
+	name := ".metadata-" + rand.Text()
+	file, err := openAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL)
+	if err != nil {
+		return err
+	}
+	fd := int(dir.Fd())
+	defer unix.Unlinkat(fd, name, 0)
+	err = json.NewEncoder(file).Encode(m)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := unix.Renameat(fd, name, fd, metadataName); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+func (s *Store) create(name, description string) (record, error) {
+	if !validName(name) {
+		return record{}, errInvalidName
+	}
+	root, err := s.openRoot(false)
+	if err != nil {
+		return record{}, err
+	}
+	defer root.Close()
+	guard, err := lock(root, createLock, unix.O_CREAT, unix.LOCK_EX)
+	if err != nil {
+		return record{}, err
+	}
+	defer guard.Close()
+
+	fd := int(root.Fd())
+	var info unix.Stat_t
+	if err := unix.Fstatat(fd, name, &info, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return record{}, errExists
+	} else if !errors.Is(err, unix.ENOENT) {
+		return record{}, errors.New("cannot check instance name")
+	}
+	stage := ".create-" + rand.Text()
+	errCreate := errors.New("cannot create instance")
+	if err := unix.Mkdirat(fd, stage, 0700); err != nil {
+		return record{}, errCreate
+	}
+	defer unix.Unlinkat(fd, stage, unix.AT_REMOVEDIR)
+	dir, err := openAt(root, stage, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return record{}, errCreate
+	}
+	defer dir.Close()
+	published := false
+	defer func() {
+		if !published {
+			fd := int(dir.Fd())
+			for _, name := range []string{metadataName, activityLock, metadataLock} {
+				_ = unix.Unlinkat(fd, name, 0)
+			}
+			_ = unix.Unlinkat(fd, workspaceName, unix.AT_REMOVEDIR)
+		}
+	}()
+	m := metadata{Description: description}
+	if err := initializeInstance(dir, m); err != nil {
+		return record{}, errCreate
+	}
+	if err := unix.Renameat(fd, stage, fd, name); err != nil {
+		return record{}, errCreate
+	}
+	published = true
+	if err := root.Sync(); err != nil {
+		return record{}, errCreate
+	}
+	return s.record(name, m), nil
+}
+
+func initializeInstance(dir *os.File, m metadata) error {
+	fd := int(dir.Fd())
+	if err := unix.Mkdirat(fd, workspaceName, 0700); err != nil {
+		return err
+	}
+	for _, name := range []string{activityLock, metadataLock} {
+		file, err := openAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL)
+		if err != nil {
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+	}
+	return writeMetadata(dir, m)
+}
+
+func (s *Store) list(archived bool) (instanceList, error) {
+	root, err := s.openRoot(false)
+	if err != nil {
+		return instanceList{}, err
+	}
+	defer root.Close()
+	entries, err := root.ReadDir(-1)
+	if err != nil {
+		return instanceList{}, errors.New("cannot list instances")
+	}
+	result := instanceList{Instances: []record{}}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !validName(name) {
+			continue
+		}
+		dir, err := openInstance(root, name)
+		if err != nil {
+			return instanceList{}, err
+		}
+		m, err := readMetadata(dir)
+		_ = dir.Close()
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			return instanceList{}, err
+		}
+		if m.Archived == archived {
+			result.Instances = append(result.Instances, s.record(name, m))
+		}
+	}
+	sort.Slice(result.Instances, func(i, j int) bool {
+		return result.Instances[i].Name < result.Instances[j].Name
+	})
+	return result, nil
+}
+
+func (s *Store) change(name string, description *string) (record, error) {
+	dir, err := s.openInstance(name)
+	if err != nil {
+		return record{}, err
+	}
+	defer dir.Close()
+	if description == nil {
+		active, err := lock(dir, activityLock, 0, unix.LOCK_EX|unix.LOCK_NB)
+		if err != nil {
+			return record{}, err
+		}
+		defer active.Close()
+	}
+	guard, err := lock(dir, metadataLock, 0, unix.LOCK_EX)
+	if err != nil {
+		return record{}, err
+	}
+	defer guard.Close()
+	m, err := readMetadata(dir)
+	if err != nil {
+		return record{}, err
+	}
+	if m.Archived {
+		if description != nil {
+			return record{}, errArchived
+		}
+		return s.record(name, m), nil
+	}
+	if description == nil {
+		m.Archived = true
+	} else {
+		m.Description = *description
+	}
+	if err := writeMetadata(dir, m); err != nil {
+		return record{}, errors.New("cannot save instance metadata")
+	}
+	return s.record(name, m), nil
+}

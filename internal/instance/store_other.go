@@ -1,0 +1,22 @@
+//go:build !linux
+
+package instance
+
+import (
+	"errors"
+	"os/exec"
+)
+
+var errUnsupported = errors.New("bwrap instances require Linux")
+
+func (s *Store) initRoot() error { return errUnsupported }
+
+func (s *Store) create(string, string) (record, error) { return record{}, errUnsupported }
+
+func (s *Store) list(bool) (instanceList, error) { return instanceList{}, errUnsupported }
+
+func (s *Store) change(string, *string) (record, error) { return record{}, errUnsupported }
+
+func (s *Store) Command(string, string, []string) (*exec.Cmd, func(), error) {
+	return nil, nil, errUnsupported
+}
