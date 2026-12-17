@@ -1,0 +1,113 @@
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"sync"
+	"unicode/utf8"
+)
+
+type responseError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type response struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  *any            `json:"result,omitempty"`
+	Error   *responseError  `json:"error,omitempty"`
+}
+
+// Serve reads requests and invokes handler concurrently. On clean input EOF it
+// drains accepted requests. The caller owns the streams, including unblocking
+// any I/O still in progress after cancellation or a transport error.
+func Serve(ctx context.Context, r io.Reader, w io.Writer, handler func(context.Context, string, json.RawMessage) (any, error)) error {
+	serveCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() {
+		var calls sync.WaitGroup
+		var writeMu sync.Mutex
+		s := scanLines(r)
+		for serveCtx.Err() == nil && s.Scan() {
+			if len(s.Bytes()) > maxLine {
+				stop(errLineTooLong)
+				return
+			}
+			req, problem := decodeRequest(s.Bytes())
+			calls.Go(func() {
+				if serveCtx.Err() != nil {
+					return
+				}
+				resp := response{Version: version, ID: req.ID, Error: problem}
+				if problem == nil {
+					result, err := handler(serveCtx, *req.Method, req.Params)
+					if req.ID == nil { // Notification.
+						return
+					}
+					switch {
+					case err == nil:
+						resp.Result = &result
+					case errors.Is(err, ErrMethodNotFound):
+						resp.Error = &responseError{codeMethodNotFound, "Method not found"}
+					default:
+						resp.Error = &responseError{codeInternalError, "Internal error"}
+					}
+				}
+				line, err := encodeLine(resp)
+				if err != nil && resp.Result != nil {
+					resp.Result = nil
+					if err == errLineTooLong {
+						resp.Error = &responseError{codeResponseTooBig, "Response exceeds 4 MiB"}
+					} else {
+						resp.Error = &responseError{codeInternalError, "Internal error"}
+					}
+					line, err = encodeLine(resp)
+				}
+				if err != nil {
+					stop(err)
+					return
+				}
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				if serveCtx.Err() == nil {
+					if err := writeLine(w, line); err != nil {
+						stop(err)
+					}
+				}
+			})
+		}
+		if err := scanError(s); err != nil {
+			stop(err)
+			return
+		}
+		calls.Wait()
+		stop(io.EOF)
+	}()
+	<-serveCtx.Done()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := context.Cause(serveCtx); err != io.EOF {
+		return err
+	}
+	return nil
+}
+
+func decodeRequest(line []byte) (request, *responseError) {
+	var req request
+	err := json.Unmarshal(line, &req)
+	if _, syntax := err.(*json.SyntaxError); syntax || !utf8.Valid(line) {
+		return request{}, &responseError{codeParseError, "Parse error"}
+	}
+	if err != nil || req.Version != version || req.Method == nil ||
+		(req.ID != nil && !validID(req.ID)) {
+		return request{}, &responseError{codeInvalidRequest, "Invalid Request"}
+	}
+	if req.Params != nil && !structured(req.Params) {
+		return req, &responseError{codeInvalidParams, "Invalid params"}
+	}
+	return req, nil
+}
