@@ -1,14 +1,20 @@
 # FarExec
 
-FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前实现覆盖[设计文档](DESIGN.md)第 7.2 节的通信与发现阶段，提供 `farexec gateway`、`farexec rpc` 和 MCP 工具 `remote_list`。实例管理、命令执行、文件操作、传输和 Slurm 作业管理尚未实现。
+FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。目前支持[设计文档](DESIGN.md)第 7.2 节的前两个阶段。可发现远端、管理持久实例，并在 bwrap 中提交、查询和取消 local 作业。文件工具、传输和 Slurm 尚未实现。
 
 ## 构建与测试
 
-需要 Go 1.25 或更新版本。在仓库根目录执行以下命令。
+需要 Go 1.25 或更新版本。本地执行后端使用 Linux、支持 `--bind-fd` 的 Bubblewrap（`bwrap`）和 Bash。主机须允许创建所需的命名空间。在仓库根目录执行以下命令。
 
 ```sh
 go test ./...
 go build -o ./farexec ./cmd/farexec
+```
+
+在支持 bwrap 的 Linux 主机上，可启用真实隔离测试。测试使用临时配置和工作区，无需登录 SSH 或连接集群。
+
+```sh
+FAREXEC_TEST_BWRAP=1 go test -count=1 ./...
 ```
 
 ## 在本机验证发现流程
@@ -44,10 +50,55 @@ description = "远端测试"
 
 每个远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
-在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。两个子命令均支持在子命令后加 `--config PATH` 指定各自的配置。
+在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。各子命令均支持在子命令后加 `--config PATH` 指定各自的配置。
 
 | MCP 调用 | 预期结果 |
 |---|---|
 | `remote_list()` | 离线列出所有远端 URI 和简短描述 |
 | `remote_list(target="remote://dev")` | 启动本地 Executor，读取完整说明 |
 | `remote_list(target="remote://alpha")` | 通过 SSH 查询说明，失败时保留本地描述并报告错误 |
+
+## 在本机运行隔离作业
+
+使用上面的 `dev` 配置。Gateway 直接启动本机的 `farexec rpc`，local 后端再通过 bwrap 执行作业。把以下内容追加到本机的 `executor.toml`，将 `root` 替换为当前用户独占的可写绝对目录。修改配置后重启 Gateway 以重新建立 RPC 连接。
+
+```toml
+[instances]
+root = "/absolute/path/to/instances"
+workdir = "/workspace"
+
+[isolation]
+type = "bwrap"
+
+[execution]
+default = "local"
+
+[executors.local]
+type = "local"
+```
+
+实例根目录及各级父目录不能是符号链接。每个实例单独挂载持久工作区。沙箱只读挂载宿主的 `/usr`、`/bin` 及系统库目录，使用独立的网络命名空间，不继承宿主环境变量。默认 `HOME=/tmp`。请将需要保留的文件显式写入工作区。local 后端没有 CPU、内存或磁盘配额，测试时应使用受信任的命令。
+
+下面是同一 MCP 会话中的调用示例。将 `<job>` 和 `<cursor>` 替换成上次返回的 `job` 和 `next_cursor`。
+
+| 工具 | 参数 |
+|---|---|
+| `remote_instance_create` | `{"target":"remote://dev","name":"demo"}` |
+| `remote_instance_update` | `{"target":"remote://demo@dev","description":"本机测试"}` |
+| `remote_instance_list` | `{"target":"remote://dev"}` |
+| `remote_exec` | `{"target":"remote://demo@dev","command":"echo ready && sleep 2 && pwd > result.txt && cat result.txt","yield_time_ms":0}` |
+| `remote_jobs` | `{"target":"remote://dev"}` |
+| `remote_poll` | `{"job":"<job>","cursor":"<cursor>","wait_for":"completion","yield_time_ms":5000}` |
+| `remote_cancel` | `{"job":"<job>"}`（仅在希望中止任务时调用） |
+
+`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。轮询至作业进入终态且 `output_eof` 为真。local 作业和日志只在原 RPC 连接上可查。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
+
+当前 `remote_jobs` 要求指定远端或实例 URI。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。需要完整日志时请在工作区中保存副本。
+
+作业结束后可以在 Executor 所在主机上直接查看持久文件。此命令继承标准流并返回程序退出码，不创建作业记录。
+
+```sh
+./farexec exec demo -- cat /workspace/result.txt
+```
+
+最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中拒绝归档。归档保留工作区并禁止新命令，使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
