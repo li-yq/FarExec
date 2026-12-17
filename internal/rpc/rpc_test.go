@@ -279,6 +279,7 @@ func TestServeWireErrorsAndCleanEOF(t *testing.T) {
 		`{"jsonrpc":"1.0","id":4,"method":"bad version"}` + "\n" +
 		`{"jsonrpc":"2.0","id":"params","method":"bad params","params":1}` + "\n" +
 		`{"jsonrpc":"2.0","id":7,"method":"missing"}` + "\n" +
+		`{"jsonrpc":"2.0","id":"domain","method":"domain"}` + "\n" +
 		`{"jsonrpc":"2.0","id":9007199254740993,"method":"private"}` + "\n" +
 		`{"jsonrpc":"2.0","id":"success","method":"describe"}`)
 	var out bytes.Buffer
@@ -286,6 +287,8 @@ func TestServeWireErrorsAndCleanEOF(t *testing.T) {
 		switch method {
 		case "missing":
 			return nil, fmt.Errorf("private method detail: %w", ErrMethodNotFound)
+		case "domain":
+			return nil, fmt.Errorf("private domain detail: %w", PublicError("instance already exists"))
 		case "private":
 			return nil, errors.New("private handler detail")
 		case "describe":
@@ -309,6 +312,7 @@ func TestServeWireErrorsAndCleanEOF(t *testing.T) {
 		{"null", codeInvalidRequest}:            true,
 		{`"params"`, codeInvalidParams}:         true,
 		{"7", codeMethodNotFound}:               true,
+		{`"domain"`, -32000}:                    true,
 		{"9007199254740993", codeInternalError}: true,
 		{`"success"`, 0}:                        true,
 	}
@@ -326,6 +330,9 @@ func TestServeWireErrorsAndCleanEOF(t *testing.T) {
 		k := key{id: string(resp.ID)}
 		if resp.Error != nil {
 			k.code = resp.Error.Code
+			if k.code == codePublicError && resp.Error.Message != "instance already exists" {
+				t.Fatalf("unexpected public error: %q", s.Bytes())
+			}
 			if resp.Result != nil {
 				t.Fatalf("error response also has a result: %q", s.Bytes())
 			}
@@ -339,6 +346,64 @@ func TestServeWireErrorsAndCleanEOF(t *testing.T) {
 	}
 	if s.Err() != nil || len(want) != 0 {
 		t.Fatalf("missing responses %v, scanner error %v", want, s.Err())
+	}
+}
+
+func TestClientExposesOnlyPublicRemoteMessages(t *testing.T) {
+	for _, tt := range []struct {
+		response string
+		want     string
+		public   bool
+	}{
+		{`{"code":-32000,"message":"instance already exists"}`, "instance already exists", true},
+		{`{"code":-32603,"message":"private backend detail"}`, "rpc: remote error (-32603)", false},
+		{`{"code":-32002,"message":"private backend detail"}`, "rpc: remote error (-32002)", false},
+	} {
+		_, reply, err := decodeReply([]byte(`{"jsonrpc":"2.0","id":1,"error":` + tt.response + `}`))
+		var public PublicError
+		if err != nil || reply.err == nil || reply.err.Error() != tt.want || errors.As(reply.err, &public) != tt.public {
+			t.Fatalf("decodeReply(%s): %+v, %v", tt.response, reply, err)
+		}
+	}
+}
+
+func TestInputDoneBeforeDraining(t *testing.T) {
+	requests, send := testPipe(t)
+	responses, reply := testPipe(t)
+	started := make(chan struct{})
+	disconnected := make(chan struct{})
+	served := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		defer reply.Close()
+		served <- ServeWithInputDone(ctx, requests, reply, func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+			close(started)
+			select {
+			case <-disconnected:
+				return "cleaned up", nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}, func() { close(disconnected) })
+	}()
+	client := NewClient(responses, send)
+	called := make(chan error, 1)
+	go func() {
+		var result string
+		err := client.Call(ctx, "wait", nil, &result)
+		if err == nil && result != "cleaned up" {
+			err = fmt.Errorf("unexpected response %q", result)
+		}
+		called <- err
+	}()
+	receive(t, started)
+	send.Close()
+	if err := receive(t, called); err != nil {
+		t.Fatal(err)
+	}
+	if err := receive(t, served); err != nil {
+		t.Fatal(err)
 	}
 }
 

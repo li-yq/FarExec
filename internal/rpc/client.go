@@ -206,6 +206,8 @@ func decodeReply(line []byte) (uint64, callReply, error) {
 		switch *remote.Code {
 		case codeMethodNotFound:
 			reply.err = ErrMethodNotFound
+		case codePublicError:
+			reply.err = PublicError(*remote.Message)
 		case codeResponseTooBig:
 			reply.err = errLineTooLong
 		default:

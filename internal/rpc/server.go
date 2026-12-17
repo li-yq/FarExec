@@ -25,6 +25,13 @@ type response struct {
 // drains accepted requests. The caller owns the streams, including unblocking
 // any I/O still in progress after cancellation or a transport error.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, handler func(context.Context, string, json.RawMessage) (any, error)) error {
+	return ServeWithInputDone(ctx, r, w, handler, nil)
+}
+
+// ServeWithInputDone calls inputDone on clean input EOF before draining accepted
+// requests. It lets the service stop connection-owned work that handlers may
+// be waiting on.
+func ServeWithInputDone(ctx context.Context, r io.Reader, w io.Writer, handler func(context.Context, string, json.RawMessage) (any, error), inputDone func()) error {
 	serveCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	go func() {
@@ -47,23 +54,26 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, handler func(context.C
 					if req.ID == nil { // Notification.
 						return
 					}
+					var public PublicError
 					switch {
 					case err == nil:
 						resp.Result = &result
 					case errors.Is(err, ErrMethodNotFound):
 						resp.Error = &responseError{codeMethodNotFound, "Method not found"}
+					case errors.As(err, &public):
+						resp.Error = &responseError{codePublicError, public.Error()}
 					default:
 						resp.Error = &responseError{codeInternalError, "Internal error"}
 					}
 				}
 				line, err := encodeLine(resp)
-				if err != nil && resp.Result != nil {
-					resp.Result = nil
-					if err == errLineTooLong {
+				if err != nil && (resp.Result != nil || resp.Error != nil && resp.Error.Code == codePublicError) {
+					if err == errLineTooLong && resp.Result != nil {
 						resp.Error = &responseError{codeResponseTooBig, "Response exceeds 4 MiB"}
 					} else {
 						resp.Error = &responseError{codeInternalError, "Internal error"}
 					}
+					resp.Result = nil
 					line, err = encodeLine(resp)
 				}
 				if err != nil {
@@ -82,6 +92,9 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, handler func(context.C
 		if err := scanError(s); err != nil {
 			stop(err)
 			return
+		}
+		if serveCtx.Err() == nil && inputDone != nil {
+			inputDone()
 		}
 		calls.Wait()
 		stop(io.EOF)

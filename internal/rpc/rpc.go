@@ -18,11 +18,17 @@ const (
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 	codeInternalError  = -32603
+	codePublicError    = -32000
 	codeResponseTooBig = -32001
 )
 
 // ErrMethodNotFound identifies a method the server does not implement.
 var ErrMethodNotFound = errors.New("rpc: method not found")
+
+// PublicError is a domain error whose message is safe to send to the caller.
+type PublicError string
+
+func (e PublicError) Error() string { return string(e) }
 
 var (
 	errLineTooLong = errors.New("rpc: encoded line exceeds 4 MiB")
