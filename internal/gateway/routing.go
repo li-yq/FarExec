@@ -8,6 +8,8 @@ import (
 	"farexec/internal/rpc"
 )
 
+const unknownOutcome = ". The outcome of the operation is unknown"
+
 func parseScopeTarget(raw string) (resource.URI, error) {
 	u, err := resource.Parse(raw)
 	if err != nil || u.Remote == "" || u.Path != "" || u.String() != raw {
@@ -40,6 +42,8 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, rpc.ErrRequestTooLarge):
+		return errors.New("encoded RPC request exceeds 4 MiB. Nothing was submitted. Reduce the request size and retry")
 	case errors.As(err, &public):
 		return public
 	case errors.Is(err, rpc.ErrMethodNotFound):
@@ -53,8 +57,12 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 		message = "remote RPC wait was canceled"
 	}
 	switch method {
-	case "exec.start", "exec.cancel", "instance.create", "instance.update", "instance.archive":
-		message += ". The outcome of the operation is unknown"
+	case "exec.start", "exec.cancel", "instance.create", "instance.update", "instance.archive", "fs.write":
+		message += unknownOutcome
+	case "fs.edit":
+		if edit, ok := params.(fileEditParams); !ok || !edit.preview() {
+			message += unknownOutcome
+		}
 	}
 	return errors.New(message)
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"farexec/internal/fileservice"
 	"farexec/internal/instance"
 	"farexec/internal/local"
 	"farexec/internal/rpc"
@@ -73,6 +74,11 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 				return nil, rpc.PublicError(err.Error())
 			}
 			return result, nil
+		case "fs.read", "fs.write", "fs.edit":
+			if store == nil {
+				return nil, rpc.ErrMethodNotFound
+			}
+			return fileservice.Handle(ctx, store, method, params)
 		case "exec.start", "exec.poll", "exec.cancel", "exec.list":
 			if manager == nil {
 				return nil, rpc.ErrMethodNotFound

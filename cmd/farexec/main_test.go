@@ -24,7 +24,7 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "gateway", "rpc":
+		case "gateway", "rpc", "fs-helper":
 			main()
 			os.Exit(0)
 		case "test-endpoint":
@@ -123,7 +123,11 @@ description = "Healthy endpoint"
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if want := []string{"remote_cancel", "remote_exec", "remote_instance_archive", "remote_instance_create", "remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll"}; !slices.Equal(names, want) {
+	want := []string{
+		"remote_cancel", "remote_edit", "remote_exec", "remote_instance_archive", "remote_instance_create",
+		"remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll", "remote_read", "remote_write",
+	}
+	if !slices.Equal(names, want) {
 		t.Fatalf("unexpected tool list: %v", names)
 	}
 	offline := listRemotes(t, ctx, session, nil)
@@ -235,6 +239,23 @@ func TestExecutorRPC(t *testing.T) {
 	}
 	if len(responses) != 2 || responses[1].Result.Instructions != "Executor help" || responses[2].Error.Code != -32601 {
 		t.Fatalf("unexpected executor replies: %s", out)
+	}
+}
+
+func TestFileHelperRejectsHostInvocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.txt")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "fs-helper")
+	cmd.Dir = filepath.Dir(path)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"method":"fs.write","params":{"instance":"run","path":%q,"content":"unsafe"}}`, path))
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "file helper requires its sandbox mount") {
+		t.Fatalf("unexpected host invocation result: %q (%v)", out, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("helper touched host path: %v", err)
 	}
 }
 

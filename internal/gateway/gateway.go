@@ -57,6 +57,7 @@ func Run(ctx context.Context, configPath string) error {
 		Description: "List configured remotes offline or fetch instructions from one remote.",
 	}, d.list)
 	d.addInstanceTools(server)
+	d.addFileTools(server)
 	d.addJobTools(server)
 	err = server.Run(ctx, &mcp.StdioTransport{})
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
