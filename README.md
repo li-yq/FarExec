@@ -1,6 +1,6 @@
 # FarExec
 
-FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。目前支持[设计文档](DESIGN.md)第 7.2 节的前两个阶段。可发现远端、管理持久实例，并在 bwrap 中提交、查询和取消 local 作业。文件工具、传输和 Slurm 尚未实现。
+FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 12 个工具，可发现远端、管理持久实例、运行 local 作业并读写实例内的文本文件。[设计文档](DESIGN.md)中的 Slurm 后端和跨环境传输尚未实现。
 
 ## 构建与测试
 
@@ -101,4 +101,21 @@ type = "local"
 ./farexec exec demo -- cat /workspace/result.txt
 ```
 
-最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中拒绝归档。归档保留工作区并禁止新命令，使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
+## 在实例中读写和编辑文件
+
+沿用上面的 `demo` 实例。命令报告的 `/workspace/result.txt` 对应 `remote://demo@dev/workspace/result.txt`。文件名含空格、`#` 或 `%` 时，优先使用目录列表返回的 `uri`。
+
+| 工具 | 参数 |
+|---|---|
+| `remote_read` | `{"path":"remote://demo@dev/workspace/"}` |
+| `remote_write` | `{"path":"remote://demo@dev/workspace/src/settings.txt","content":"workers=2\nmode=local\n"}` |
+| `remote_read` | `{"path":"remote://demo@dev/workspace/src/settings.txt","offset":1,"limit":1}` |
+| `remote_edit` | `{"path":"remote://demo@dev/workspace/src/settings.txt","expected_version":"<version>","edits":[{"oldText":"workers=2","newText":"workers=4"}],"dry_run":true}` |
+
+将 `<version>` 替换成读取结果中的 `version`。预览后使用**原文件版本**并将 `dry_run` 改为 `false` 提交。版本冲突时先重新读取。批量替换对同一份原文精确匹配，任意一项缺失、重复或重叠都会拒绝整批修改。删除文本时显式填写 `"newText":""`。差异摘要最多 8 KiB，`diff_truncated=true` 表示只展示了部分变化。
+
+文件工具面向不超过 512 KiB 且无 NUL 的 UTF-8 文本。分页从 1 开始，文本按行、目录按条目计数。每页默认 200 项，文本每页最多 128 KiB，单行超过此限制时会报错。用 `next_offset` 继续读取，文本的 `version` 始终代表整个文件。编辑请求经过 JSON 编码后仍受 4 MiB 的 RPC 消息上限约束。
+
+写入和编辑仅支持持久工作区。相同实例上的 FarExec 文件写操作串行执行，直接运行的命令及其他外部写入者不参与这把锁。如果写入结果未知，先用 `remote_read` 核对内容与版本，避免重复执行。
+
+最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中拒绝归档。归档后仍可用 `remote_read` 读取，但不能再提交命令、写入或编辑。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
