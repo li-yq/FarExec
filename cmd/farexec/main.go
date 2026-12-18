@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push} [--config PATH]"
+	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push|wrapper} [--config PATH]"
 	execUsage = "usage: farexec exec [--config PATH] INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]"
 	pullUsage = "usage: farexec pull [--config PATH] --instance ID --base ABSOLUTE_DIR -- FILES..."
 	pushUsage = "usage: farexec push [--config PATH] --instance ID --base ABSOLUTE_DIR [--overwrite]"
@@ -29,11 +29,14 @@ func main() {
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		var exit *exec.ExitError
-		if len(os.Args) > 1 && (os.Args[1] == "exec" || os.Args[1] == "pull" || os.Args[1] == "push") && errors.As(err, &exit) {
-			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				os.Exit(128 + int(status.Signal()))
+		if len(os.Args) > 1 && errors.As(err, &exit) {
+			switch os.Args[1] {
+			case "exec", "pull", "push", "wrapper":
+				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+					os.Exit(128 + int(status.Signal()))
+				}
+				os.Exit(exit.ExitCode())
 			}
-			os.Exit(exit.ExitCode())
 		}
 		fmt.Fprintln(os.Stderr, "farexec:", err)
 		os.Exit(1)
@@ -48,6 +51,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	command, args := args[0], args[1:]
 	switch command {
+	case "wrapper":
+		return runSSHWrapper(ctx, args)
 	case "gateway":
 		run, configName = gateway.Run, "config.toml"
 	case "rpc":

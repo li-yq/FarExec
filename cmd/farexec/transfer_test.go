@@ -203,6 +203,10 @@ func transferConfigFixture(t *testing.T, blockPull bool) (localTestGateway, stri
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	launcher := filepath.Join(dir, "ssh.sh")
+	if !blockPull {
+		writeFile(t, launcher, emulatedSSHWrapper)
+	}
 	localRoot := filepath.Join(dir, "local root")
 	if err := os.Mkdir(localRoot, 0700); err != nil {
 		t.Fatal(err)
@@ -216,7 +220,8 @@ func transferConfigFixture(t *testing.T, blockPull bool) (localTestGateway, stri
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(configDir, "instructions.md"), "Transfer integration test\n")
-		writeFile(t, filepath.Join(configDir, "executor.toml"), fmt.Sprintf(`[server]
+		executorConfig := filepath.Join(configDir, "executor.toml")
+		writeFile(t, executorConfig, fmt.Sprintf(`[server]
 instructions = "./instructions.md"
 [instances]
 root = %q
@@ -228,8 +233,16 @@ default = "local"
 [executors.local]
 type = "local"
 `, filepath.Join(home, "instances")))
+		if !blockPull {
+			fmt.Fprintf(&config, `[remotes.%s]
+transport = "command"
+escape = "posix"
+command = ["/bin/sh", %q, %q, %q, "farexec"]
+`, alias, launcher, binary, executorConfig)
+			continue
+		}
 		fmt.Fprintf(&config, "[remotes.%s]\ntransport = \"command\"\nescape = \"none\"\n", alias)
-		if blockPull && alias == "alpha" {
+		if alias == "alpha" {
 			fifo := filepath.Join(home, "pull-gate")
 			if err := unix.Mkfifo(fifo, 0600); err != nil {
 				t.Fatal(err)
