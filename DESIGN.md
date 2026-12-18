@@ -1,10 +1,12 @@
 # farexec 多远端执行系统设计草案
 
-**版本** v0.5 · **日期** 2026-12-18 · **状态** 分阶段实现中
+**版本** v0.6 · **日期** 2026-12-18 · **状态** 分阶段实现中
 
 `farexec` 让 AI 编程助手通过一组 MCP 工具在多台远端主机上执行命令、编辑文件和传输数据。本文面向本地 Gateway、远端 Executor 和执行后端的实现者。各远端可以独立实现相同接口。
 
 文中用 **已确定** 标识已接受的设计，用 **建议** 标识可供首版实现采用的细节，用 **待定** 标识尚需单独设计的问题。示例使用虚构的远端别名 `alpha` 和 `beta`，路径、资源参数和时间值仅用于说明接口。
+
+**实现进度** 参考实现已提供通用作业管理、两段式作业路径、自定义隔离命令和 Slurm 后端。启用方法及集成测试见 [README](README.md)。
 
 ## 1. 要解决的问题
 
@@ -55,8 +57,10 @@ SSH 模式下一条活跃 RPC 连接可对应一个 Executor 进程，多个实�
 |---|---|
 | 实例管理 | 管理实例元数据、工作区和归档状态，解析实例的持久挂载及默认目录 |
 | 隔离 | 根据实例配置启动指定程序，连接标准流并传递退出状态。接口可替换，首版只实现 bwrap |
-| 执行后端 | 校验资源选项，决定在哪个节点、以何种方式启动或终止任务 |
-| 作业管理 | 分配作业标识，按后端管理状态、输出、查询和取消 |
+| 作业管理（Job Manager） | 解析默认执行器，按名称路由提交、查询和取消，统一结果并合并各后端的作业列表和分页 |
+| 执行后端（Backend） | 校验资源选项，分配本后端的作业 ID，负责执行、状态、日志、取消和所需的持久化 |
+
+**已确定** 远端 Executor 进程可同时提供多个具名执行器。`exec.*` 统一经过 Job Manager。local 后端在当前 RPC 进程内管理子进程和日志，Slurm 后端管理共享存储中的作业记录及调度器交互。连接关闭时清理所属 local 进程，已提交的 Slurm 作业继续由调度器管理。实例管理不解析后端记录，也不调用调度器。
 
 ```text
 exec.start → 作业管理 → local                    → 实例内执行 → bwrap → shell
@@ -151,6 +155,13 @@ workdir = "/workspace"
 
 [isolation]
 type = "bwrap"
+command = [
+    "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+    "--ro-bind", "/data/rootfs", "/",
+    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+    "--clearenv", "--setenv", "HOME", "/workspace",
+    "--setenv", "PATH", "/usr/bin:/bin",
+]
 
 [execution]
 default = "local"
@@ -160,12 +171,15 @@ type = "local"
 
 [executors.batch]
 type = "slurm"
+sbatch_command = [
+    "sbatch", "--partition=cpu",
+    "--cpus-per-task={cpus}", "--mem={memory_mb}M", "--time={minutes}",
+]
 
-[executors.batch.resources.cpus]
-type = "integer"
-min = 1
-max = 32
-default = 1
+[executors.batch.resources]
+cpus = { default = 1, min = 1, max = 32 }
+memory_mb = { default = 4096, min = 512, max = 65536 }
+minutes = { default = 60, min = 1, max = 1440 }
 ```
 
 删除整个 `executors.batch` 配置及其子表即可仅启用 local，此时启动不依赖 Slurm。可用不同名称注册多个同类型的后端。默认名称必须已配置。省略 `executor` 时使用该默认值，显式指定未知名称时拒绝请求。Gateway 原样转交 `options`，由远端校验并映射到后端参数。
@@ -173,6 +187,15 @@ default = 1
 - `remote_list()` 只读取本地配置，返回各远端的 URI 和简短描述，不建立连接。
 - `remote_list(target="remote://beta")` 连接指定远端，调用无参数的 `describe` RPC。Executor 读取 `instructions` 指向的完整说明，相对路径以远端配置文件所在目录为基准。Gateway 合并本地描述与远端说明，连接或读取失败时返回 URI、本地描述和明确错误。
 - 说明应覆盖默认工作目录、默认及可用后端、shell、资源选项及单位、限制和断线行为。首版不缓存说明，也不根据说明动态生成工具或协商能力。
+
+#### 3.2.1 管理员命令与 FarExec 参数
+
+**已确定** 管理员提供受信任的命令前缀，FarExec 只追加实现接口所需的参数。两者均按 argv 执行。工具调用方只能提供已声明的资源值，不能追加任意 bwrap 或 Slurm 参数。
+
+- **隔离** 省略 `isolation.command` 时沿用内置默认值。自定义时，远端命令、文件 helper 和传输共用该前缀。FarExec 追加工作区的读写或只读 FD 挂载、必要的 helper 挂载和 `--as-pid-1`、`--chdir`、`--` 及程序参数。`fs.read` 和 `pull` 只读挂载工作区，命令、`fs.write/edit` 和 `push` 使用可写挂载。Gateway 的 `file://` 隔离另见第 6.2 节。
+- **站点策略** 管理员决定 rootfs、网络、设备、用户、环境和进程隔离。自定义模式不再由 FarExec 无条件清空环境或自动注入设备变量。管理员应避免传入凭据，并提供 helper 运行所需的 PID namespace、`/proc` 和挂载位置。需要动态处理环境时可使用站点包装程序。
+- **提交** 管理员通过 `sbatch_command` 配置分区、账户、资源、walltime、环境导出和重排队策略。FarExec 管理回执格式、关联标识、输出文件及打开模式和批处理脚本。站点命令须按这些约定提交一个普通批处理作业。作业数组和异构作业留待后续。首版通过 `PATH` 查找 `squeue`、`sacct` 和 `scancel`。
+- **资源** 首版使用整数占位符。加载配置时核对占位符、范围及默认值。提交时，缺省项取 `default`，没有默认值的项必须提供。拒绝未声明的选项、非整数和越界值。远端将校验后的十进制数替换到对应参数中，保持参数边界。上例仅传入 `cpus = 4` 时得到 `--cpus-per-task=4`、`--mem=4096M` 和 `--time=60`。不需要显式 walltime 的站点可同时删去 `--time` 和 `minutes` 声明。
 
 ### 3.3 URI
 
@@ -218,7 +241,9 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 ### 4.1 实例和文件
 
-实例列表和创建使用远端 URI 作为 `target`，更新、归档和命令执行使用实例 URI。实例属于远端，生命周期独立于 Agent 会话。创建或列出实例时返回实例 URI、描述、默认工作目录和归档状态。**建议** 同名创建返回冲突。存在活跃任务时拒绝归档，归档不隐式取消作业或删除文件，归档后只允许查询、读取和导出，保留已有持久作业和日志的查询入口。
+实例列表和创建使用远端 URI 作为 `target`，更新、归档和命令执行使用实例 URI。实例属于远端，生命周期独立于 Agent 会话。创建或列出实例时返回实例 URI、描述、默认工作目录和归档状态。**建议** 同名创建返回冲突。
+
+归档保留文件和已有作业记录，不隐式取消作业。归档后只允许查询、读取和导出。首版保留现有活动锁，持锁的 local 作业、文件写入或 `push` 会阻止归档。**暂缓** 持久作业与归档的跨节点协调。现有锁无法覆盖整个排队期，归档可能使稍后启动的作业无法进入实例。使用 Slurm 时应先确认没有在途提交或活跃作业再归档。
 
 文件工具使用完整 URI 指定 `path`，支持分页读取、整文件写入和批量文本替换。
 
@@ -247,15 +272,17 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 ### 4.2 作业 URI 与可见范围
 
-**已确定** 调用方原样保存并传回 `job` URI。Gateway 根据 URI 路由 `remote_poll` 和 `remote_cancel`，在远端 RPC 中使用实例名和后端返回的作业 ID。
+**已确定** 命令作业使用 `job://<instance>@<remote>/<executor>/<id>`。调用方原样保存并传回 `job`。Gateway 根据远端别名选择连接，将 `instance`、`executor` 和 `job_id` 分别传给 `exec.poll` 和 `exec.cancel`。即使提交时省略 `executor`，作业结果也要带上实际选中的配置名。
 
 | 任务 | URI 示例 | 管理者与恢复范围 |
 |---|---|---|
-| local | `job://prep@alpha/j-456` | 提交它的 Executor RPC 进程，内存管理，仅当前连接可见 |
-| Slurm | `job://run@beta/j-123` | 远端作业管理模块，目标是使用同一远端映射跨连接、跨客户端恢复 |
+| local | `job://prep@alpha/local/j-456` | 提交它的 Executor RPC 进程，内存管理，仅当前连接可见 |
+| Slurm | `job://run@beta/batch/261218-83aeac51` | Slurm 后端，使用同一远端映射和执行器名称跨连接、跨客户端恢复 |
 | 传输 | `transfer://gw-7/t-789` | 启动它的 Gateway 进程，`gw-7` 标识该次进程生命周期 |
 
-同一实例内各后端的作业 ID 必须可区分。失效引用不得指向新任务。Slurm 引用不能依赖原 Gateway 的内存映射。local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活跃 local 作业的连接。连接结束时 Executor 尽力清理所属进程，断线后不保证存活或恢复。无法查询时明确报告不可用，不推断退出状态。
+执行器名和 ID 各占一个非空路径段，遵循第 3.3 节的路径编码规则。后端自行生成 ID，在同一实例和执行器下不得复用。Gateway 不解析 ID 中的日期或连字符。Slurm 原生 JobID 由后端另存。首版假定执行器名称稳定，删除或改名后按未知执行器处理，不迁移旧引用，也不回退到默认执行器。
+
+local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活跃 local 作业的连接。连接结束时 Executor 尽力清理所属进程，断线后不保证存活或恢复。无法查询时明确报告不可用，不推断退出状态。
 
 `remote_jobs` 根据 `target` 选择查询范围。
 
@@ -267,6 +294,8 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 无参数时明确标注 `scope=gateway_transfers`。每页返回任务 URI、状态、实际可见范围和下一页游标，末页无后续游标。远端列表只覆盖可恢复的远端作业和当前 RPC 进程的 local 作业，其他连接的 local 作业不可见。可用 `status` 筛选、`limit` 限制每页条数。续页时保持查询范围和筛选条件不变，传入上页的 `next_cursor` 作为 `cursor`。列表游标与日志游标不可混用。
 
+**建议** 列表返回摘要，包含作业标识、状态、提交时间和已知的起止时间、退出码。按提交时间倒序排列，同一时间按实例名、执行器名和作业 ID 稳定排序。轮询结果另含输出、日志游标和 EOF。列表查询不消费日志。
+
 ### 4.3 作业和等待
 
 **已确定** 命令执行支持限时等待。第一版不提供运行中的 `remote_stdin` 和交互式 PTY。初版参数表也暂不包含一次性 stdin，脚本可通过文件提供输入。后者如有需要可独立增加。
@@ -276,8 +305,8 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 | `yield_time_ms` | Agent 愿意为这次工具调用等待的时间 | 返回已知状态、作业引用和可用输出，保留任务 |
 | `poll_wait_ms` | 单个远端 `exec.poll` 最长等待时间 | 返回最新状态，Gateway 决定是否继续 |
 | `request_timeout_ms` | 单次 RPC 通信的超时保护 | 报告通信超时，作业状态可能仍需查询 |
-| `timeout_ms` | 任务本身的运行期限 | 传入 `exec.start`，后端不支持时拒绝提交 |
-| 调度器 walltime | 集群分配计算资源的使用期限 | 按集群策略处理，经 `options` 传入 |
+| `timeout_ms` | 任务本身的运行期限 | local 从进程启动起计时。首版 Slurm 收到此参数时拒绝提交 |
+| 调度器 walltime | 集群分配计算资源的使用期限 | 由站点固定、通过 `options` 暴露或采用集群默认值，不从 `timeout_ms` 换算 |
 
 **建议** `yield_time_ms=0` 表示取得提交或传输启动回执后立即返回。负值报错，超过上限则按上限等待。提交本身仍需时间。Gateway 以剩余等待预算决定每一轮 `poll` 的长度，单次 RPC 超时应留出网络和处理余量。Gateway 的工具等待上限应与各 harness 的 MCP 超时相适配，拆分内层等待无法延长外层调用期限。
 
@@ -287,6 +316,21 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 - 命令日志由远端管理，首版将 stdout、stderr 汇入同一输出流。对工具调用方，`cursor` 是不透明的续读位置。只推进到已交付内容的末尾，截断时返回继续读取的标记。作业已结束和日志已读完是两个独立条件。只有日志来源已关闭且全部内容已交付时才返回 `output_eof=true`。等待完成期间跳过的内容不得推进调用方的游标。
 
 `remote_transfer` 和传输的 `remote_poll` 由 Gateway 本地执行限时等待，不调用 `exec.poll`。传输进度是累计值，无需传入日志游标。
+
+### 4.4 命令作业状态
+
+**已确定** 命令作业统一使用以下六种状态，local 直接启动进程，跳过 `queued`。传输沿用第 6.3 节的独立状态。首版不增加 `reason` 字段。
+
+| 状态 | 含义 | 终态 |
+|---|---|---|
+| `queued` | 已提交，等待执行或重新排队 | 否 |
+| `running` | 正在执行、暂停或仍在收尾 | 否 |
+| `exited` | 命令退出，包括普通非零退出，保留已知的 `exit_code` | 是 |
+| `cancelled` | 已确认取消 | 是 |
+| `timed_out` | 已确认超过运行期限或调度器时间限制 | 是 |
+| `failed` | 已确认执行环境或调度器导致失败，如节点故障或内存耗尽 | 是 |
+
+Gateway 和后端按同一张表判断终态。`wait_for="completion"` 在 `queued` 和 `running` 时均可继续等待。`cancel_requested` 只表示已请求取消，最终状态以实际结果为准。查询失败不会把作业变为 `failed`。未取得退出码时返回 `exit_code=null`。
 
 ## 5. Gateway 与 Executor 通信
 
@@ -325,16 +369,16 @@ Gateway 选择 `beta` 的连接，将实例名与命令发送给远端。`exec.s
 
 ```jsonl
 {"jsonrpc":"2.0","id":41,"method":"exec.start","params":{"instance":"run","command":"python src/main.py --config configs/default.yaml","workdir":"/workspace","executor":"batch","options":{"cpus":4}}}
-{"jsonrpc":"2.0","id":41,"result":{"job_id":"j-123","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false}}
-{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","job_id":"j-123","cursor":"0","wait_ms":900,"wait_for":"output"}}
-{"jsonrpc":"2.0","id":42,"result":{"job_id":"j-123","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false}}
+{"jsonrpc":"2.0","id":41,"result":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false,"cancel_requested":false}}
+{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","cursor":"0","wait_ms":900,"wait_for":"output"}}
+{"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
 ```
 
-Gateway 将 `j-123` 组装为作业 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
+Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
 
 ```json
 {
-  "job": "job://run@beta/j-123",
+  "job": "job://run@beta/batch/261218-83aeac51",
   "cursor": "6",
   "yield_time_ms": 30000,
   "wait_for": "completion"
@@ -352,7 +396,51 @@ Gateway 将 `j-123` 组装为作业 URI 交给客户端。下一次会话可将�
 | 调度器暂时查不到作业 | 保留作业引用，报告状态未确认，不据此判定失败或重新提交 |
 | 并发修改命中文件版本冲突 | 保留现有文件，要求重新读取后再决定修改 |
 
-JSON-RPC 的 `id` 仅用于关联本次请求和响应。跨连接提交去重需要独立的业务标识及远端记录，细节留待第 7 节讨论。
+JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自动重放 `exec.start`，MCP 客户端无需生成去重键。Slurm 后端可按第 5.4 节找回已提交的作业。若 Gateway 未收到作业引用，可通过 `remote_jobs` 核对远端记录。恢复已有记录无法保证再次调用 `remote_exec` 时不会重复提交。
+
+### 5.4 Slurm 后端
+
+#### 5.4.1 部署条件与作业记录
+
+**已确定** 提交端可运行 `sbatch`、`squeue`、`sacct`、`scancel`。站点须启用 accounting，在 `AccountingStoreFlags` 中包含 `job_comment`，并允许当前用户查询自己的作业记录和 Comment。登录节点和计算节点共享实例工作区及作业目录。计算节点能访问 `farexec`、远端配置及配置引用的挂载源。
+
+Slurm 后端在工作区外持久化作业记录和日志，换用登录节点后可从共享存储恢复。作业引用用于近期跟踪。需长期保留的日志、结果和检查点由用户命令写入实例工作区，后续通过文件工具访问。首版不自动清理作业记录。
+
+**建议** 每个作业使用 `<instances.root>/<instance>/jobs/<executor>/<job_id>/`，存放 `job.json`、`run.sh` 和 `output.log`。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
+
+#### 5.4.2 提交与回执恢复
+
+**已确定** 先记录提交意图，再调用 `sbatch`。后端用唯一的 Comment 关联远端记录与调度器作业。提交意图属于后端内部记录，尚未确认调度器接收时不能报告 `queued`。
+
+1. 校验实例和资源，分配 FarExec 作业 ID，保存标识、提交时间和关联值，准备脚本和日志路径。
+2. 在站点命令后追加 `--parsable`、`--comment=<token>`、`--output=<absolute-log-path>`、指向同一文件的 `--error`、`--open-mode=append` 和脚本路径。
+3. 解析回执中的 Slurm JobID 和可选的集群名，持久化回执后再返回作业引用。明确拒绝提交时返回错误。
+4. 若调度器可能已接收作业但回执缺失，后续查询按用户、提交时间范围和 Comment 在队列及记账中查找。只有唯一匹配时才补记回执。暂时无记录、查询失败或匹配不唯一时保留提交意图，明确报告结果未确认，禁止据此重提。
+
+Slurm JobID 可能复用。恢复状态和取消前应核对目标身份，不能仅凭历史数字 ID 取消作业。身份不明时拒绝取消。站点允许重排队时，同一作业可能再次执行，FarExec 不保证用户命令只运行一次。
+
+#### 5.4.3 状态刷新和失败处理
+
+**已确定** 状态刷新与日志读取独立。只在有请求时刷新，复用已确认的终态。每个 Executor 进程按配置的执行器和集群合并并发刷新，批量查询需要更新的作业。查询缓存随连接进程保留。
+
+| 查询结果 | 处理 |
+|---|---|
+| `squeue` 返回可识别的当前状态 | 更新缓存。`COMPLETING` 仍在收尾，`REQUEUED` 回到排队。`PREEMPTED` 可能转换到其他状态，确认后再判定终态 |
+| 作业离开控制器记录，或仍需核实退出码 | 用 `sacct` 查询作业分配记录，结合状态、退出码和信号判断结果。Slurm 仅报告无信号的批处理非零退出时，FarExec 返回 `exited` 及退出码，启动脚本和沙箱的错误也可能走这一路径 |
+| 记账尚未同步或状态无法识别 | 保留作业引用和上次确认的结果，报告状态未确认，稍后再查 |
+| 控制器或记账服务超时、不可达 | 限制单次查询时间，失败后延长刷新间隔，成功后恢复正常频率。退避期间仍可读取日志 |
+
+**参考实现** 每批刷新先用 `squeue -h -t all -o "%i|%T|%k|%V|%S"` 查询当前用户的队列。对仍需记账确认的作业，用 `sacct -X -n -P` 批量查 JobID、状态、退出码、Comment 和时间。未知 ID 的恢复使用覆盖提交时刻的记账时间范围，再匹配 Comment。解析时区分无匹配记录与命令失败。
+
+**参考实现** 已有可信状态时，`remote_poll` 随日志返回上次确认的状态及 `poll_error`。没有可信状态时，轮询返回查询错误。`remote_jobs` 仍会列出未确认收到回执的作业引用，此时摘要包含 `poll_error`，待确认后再提供 `status`。
+
+**建议初值** 活跃作业每 5 秒最多刷新一次，单次调度器查询上限 5 秒，连续失败时从 5 秒开始指数退避至 60 秒。等待新输出时可每 500 毫秒检查一次文件。实际等待还受本次 RPC 剩余预算约束。这些数值待集群验证。
+
+#### 5.4.4 输出与续读
+
+**已确定** Slurm 在计算节点打开输出文件，`farexec exec` 和实例内程序继承标准流。登录节点从共享目录按游标读取合并日志，无需将作业目录挂载进实例，也无需为每次读日志查询调度器。首版不额外运行日志转发进程或依赖 `exit.json`。
+
+**建议** 提交前创建空日志，按文件字节偏移续读。排队或运行期间暂时读到文件末尾时，保持 `output_eof=false`。确认终态后重新打开文件并继续分页，按第 4.3 节的条件判断 EOF。读失败、文件意外缩短或尾部可见性未确认时，不静默重置游标或报告已读完。重新打开文件能否看到所有尾部写入取决于共享文件系统，须在目标环境验证。
 
 ## 6. 跨环境传输
 
@@ -444,29 +532,31 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 
 ### 7.1 待定问题
 
-Slurm 作业优先考虑基于共享文件系统的持久化方案。下表保留需要专项设计的情形，不固定存储布局、锁实现或调度器功能依赖。
+第 5.4 节给出首版 Slurm 设计。以下事项仍待验证或留待后续版本。
 
 | 主题 | 需要解决的问题 |
 |---|---|
-| Slurm 记录与提交去重 | 调度器接收提交后，Executor 在保存回执前退出。评估业务标识、远端记录与 Slurm job comment 的关联方式，核实站点支持、查询及记账可见性 |
-| 状态恢复与日志 | 登录节点切换、记账延迟、任务结束和日志可见顺序不同，如何确认终态、续读输出并处理日志截断和轮换 |
-| 多 Executor 并发 | 本机已有实例活动锁和文件写锁。仍需验证共享文件系统锁语义，协调 Slurm 提交、在途传输与归档 |
-| 保留策略 | 持久作业与日志的清理，以及 local 和传输记录的内存保留期限 |
-| 协议细节 | 状态枚举、错误字段、输出上限、运行超时起算点和版本兼容规则 |
+| 提交恢复 | 验证 Comment 的查询范围及记账延迟。跨连接去重和 Gateway 自动重试留待后续 |
+| 状态与日志 | 在目标版本核实状态和退出码映射、重排队记录、日志尾部可见性和合理的退避参数 |
+| 多 Executor 并发 | 验证共享存储上的记录更新及锁语义。归档与持久活动的协调暂缓，后续通过通用作业接口处理 |
+| 保留策略 | 持久记录和日志的清理，以及 local 和传输记录的内存保留期限 |
+| 协议细节 | 查询错误与部分结果的表达、混合列表游标、输出上限及版本兼容规则 |
 | CLI 与扩展 | 统一规划面向用户的 CLI 命令体系，再考虑实例和作业管理命令。远端说明缓存、受限 Host Exec 和其他隔离实现留待后续 |
 
 ### 7.2 推荐实施阶段与验收场景
 
-下表是分阶段验收计划。参考实现先在本机用 local 和 bwrap 验证文件工具及传输。Slurm 和实际集群验收仍待完成。
+下表列出分阶段验收场景。可在本机用 local 和 bwrap 验证文件工具及传输，并在具备记账服务的 Slurm 环境验证调度和恢复。
 
 | 阶段 | 交付范围 | 验收场景 |
 |---|---|---|
 | 1. 通信与发现 | 本地注册、URI、`describe`、RPC 分发 | 离线列出全部描述，指定远端不可达时保留描述并报告错误。同名实例按远端正确路由。验证两种转义模式对空串、空格、单引号、换行和 shell 特殊字符的往返，缺少模式时拒绝加载。单次 RPC 超时后同一连接仍可处理新请求。长轮询期间短请求可先返回，stdout 污染有明确诊断 |
 | 2. 实例与 local | bwrap、`farexec exec`、可配置后端 | 无 Slurm 时仅配置 local 即可运行，未知后端被拒绝。等待到期后可继续轮询，断线后旧引用不会误命中新作业 |
-| 3. 调度与查询 | 启用 Slurm、作业恢复、分页与取消 | 验证资源校验、跨实例分页和单实例筛选，标明其他连接的 local 作业不可见。重启 Gateway 后恢复 Slurm 日志，模拟回执丢失不盲目重提，取消后核实终态 |
+| 3. 调度与查询 | 通用作业管理、具名执行器、Slurm 提交与恢复 | 验证默认执行器、含连字符的名称、混合列表分页和单实例筛选。排队中继续等待，重启 Gateway 后恢复 Slurm 日志，其他连接的 local 作业不可见 |
 | 4. 文件工具 | 实例内读写、分页、批量编辑 | local 和 Slurm 报告的持久文件路径均可直接读取，权限与传输一致。重复匹配、重叠编辑和旧版本请求均不改动原文件 |
 | 5. 文件传输 | 本地与远端、跨远端异步中转 | 覆盖 `.`、目录、空格、引号、前导短横线、冲突和本地链接越界。等待到期可列出并轮询进度，显式取消提示部分写入。断流、写满或旧 Gateway 引用不会误报成功 |
 | 6. 客户端接入 | 通过不同 harness 完成第 1 节流程 | 用一个客户端提交 Slurm 作业，另一个客户端恢复查询。新增已部署的远端只修改 Gateway 配置，工具名称和数量保持不变 |
+
+**建议的 Slurm 验收** 离线模拟回执丢失、记账延迟、查询超时、批量刷新和退避，确认查询异常不会触发重提或错误取消。再用真实 Slurm 验证资源模板、非零退出、排队中取消、运行超时、跨连接续读和末页 EOF。在目标共享文件系统上核对已交付日志与最终文件，覆盖空日志及大于一页的末次输出。
 
 ### 7.3 后续扩展
 
@@ -477,4 +567,5 @@ Slurm 作业优先考虑基于共享文件系统的持久化方案。下表保�
 - [MCP 标准传输方式](https://modelcontextprotocol.io/specification/latest/basic/transports) 与 [Go SDK](https://github.com/modelcontextprotocol/go-sdk)
 - [JSON-RPC 2.0 规范](https://www.jsonrpc.org/specification) 与 [JSON Lines](https://jsonlines.org/)
 - [GNU tar 手册](https://www.gnu.org/software/tar/manual/tar.html) 与 [Bubblewrap](https://github.com/containers/bubblewrap)
-- [Slurm sbatch](https://slurm.schedmd.com/sbatch.html)、[squeue](https://slurm.schedmd.com/squeue.html) 和 [sacct](https://slurm.schedmd.com/sacct.html)
+- Slurm [sbatch](https://slurm.schedmd.com/sbatch.html)、[squeue](https://slurm.schedmd.com/squeue.html)、[sacct](https://slurm.schedmd.com/sacct.html) 和 [scancel](https://slurm.schedmd.com/scancel.html)
+- Slurm [记账配置](https://slurm.schedmd.com/slurm.conf.html#OPT_AccountingStoreFlags) 和 [作业状态](https://slurm.schedmd.com/job_state_codes.html)

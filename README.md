@@ -1,6 +1,6 @@
 # FarExec
 
-FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。[设计文档](DESIGN.md)中的 Slurm 后端尚未实现。
+FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 和 Slurm 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。
 
 ## 构建与测试
 
@@ -15,6 +15,12 @@ go build -o ./farexec ./cmd/farexec
 
 ```sh
 FAREXEC_TEST_BWRAP=1 go test -count=1 ./...
+```
+
+在具备 Slurm、记账和 bwrap 的测试集群上，可以额外运行 MCP 到调度器的集成测试。测试使用默认分区，也可用 `FAREXEC_TEST_SLURM_PARTITION` 指定分区。登录节点和计算节点均需访问测试二进制与临时目录，可用 `TMPDIR` 指向共享目录。
+
+```sh
+FAREXEC_TEST_SLURM=1 go test -count=1 -run '^TestMCPSlurmExecution$' ./cmd/farexec
 ```
 
 ## 在本机验证发现流程
@@ -100,6 +106,25 @@ type = "local"
 ```sh
 ./farexec exec demo -- cat /workspace/result.txt
 ```
+
+## 提交 Slurm 作业
+
+在远端 `executor.toml` 的 local 配置后添加一个具名的 Slurm 执行器。下例使用集群默认分区，并允许调用者申请 1 至 8 个 CPU。可在 `sbatch_command` 中设置分区、账户、walltime 和其他站点参数。
+
+```toml
+[executors.batch]
+type = "slurm"
+sbatch_command = ["sbatch", "--cpus-per-task={cpus}"]
+
+[executors.batch.resources]
+cpus = { default = 1, min = 1, max = 8 }
+```
+
+提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `remote_poll` 续读日志。`remote_jobs` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
+
+Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。归档实例前请先确认没有在途提交、排队或运行中的 Slurm 作业。
+
+默认隔离适用于 local 和 Slurm。站点可通过 `[isolation].command` 提供 bwrap 命令及基础参数，控制 rootfs、环境变量、网络等行为。完整示例及 Slurm 参数边界见 [设计文档](DESIGN.md)。
 
 ## 在实例中读写和编辑文件
 
