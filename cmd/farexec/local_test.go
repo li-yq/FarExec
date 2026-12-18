@@ -36,6 +36,7 @@ type localJobResult struct {
 	Job             string `json:"job"`
 	JobID           string `json:"job_id"`
 	Instance        string `json:"instance"`
+	Executor        string `json:"executor"`
 	Status          string `json:"status"`
 	ExitCode        *int   `json:"exit_code"`
 	Output          string `json:"output"`
@@ -303,7 +304,7 @@ func startLocalJob(t *testing.T, gateway localTestGateway, command string, optio
 		args[key] = value
 	}
 	job := localResult[localJobResult](t, gateway, "remote_exec", args)
-	if job.Instance != "run" || job.JobID == "" || job.Job != "job://run@dev/"+job.JobID || job.NextCursor != "0" || job.Output != "" || job.OutputEOF {
+	if job.Instance != "run" || job.Executor != "local" || job.JobID == "" || job.Job != "job://run@dev/local/"+job.JobID || job.NextCursor != "0" || job.Output != "" || job.OutputEOF {
 		t.Fatalf("unexpected job start: %+v", job)
 	}
 	return job

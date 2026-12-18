@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"farexec/internal/jobs"
 )
 
 func TestLogRingUTF8AndPageBoundary(t *testing.T) {
@@ -61,10 +63,10 @@ func TestLogRingWrapAndStaleCursor(t *testing.T) {
 }
 
 func TestLocalSnapshotLogEOFAfterAllPages(t *testing.T) {
-	j := job{status: exited, instance: "run", id: "j-test", outputEOF: true}
+	j := job{status: jobs.Exited, instance: "run", id: "j-test", outputEOF: true}
 	j.logs.write([]byte(strings.Repeat("x", logPageSize+1)))
 	first, err := j.poll(t.Context(), 0, 0, true)
-	if err != nil || first.Status != exited || first.OutputEOF || len(first.Output) != logPageSize {
+	if err != nil || first.Status != jobs.Exited || first.OutputEOF || len(first.Output) != logPageSize {
 		t.Fatalf("first poll: %+v (%v)", first, err)
 	}
 	last, err := j.poll(t.Context(), logPageSize, 0, true)

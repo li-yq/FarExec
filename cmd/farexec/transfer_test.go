@@ -166,8 +166,9 @@ func TestMCPTransferPollAndCancel(t *testing.T) {
 		t.Fatalf("unexpected executor jobs: %+v", executor)
 	}
 	listedJob := executor.Jobs[0]
-	if listedJob.Job != ordinary.Job || listedJob.JobID != ordinary.JobID || listedJob.Instance != "run" || listedJob.Status != "exited" ||
-		listedJob.ExitCode == nil || *listedJob.ExitCode != 0 || listedJob.Output != "" || listedJob.NextCursor != "0" || listedJob.OutputEOF {
+	if listedJob.Job != ordinary.Job || listedJob.JobID != ordinary.JobID || listedJob.Instance != "run" ||
+		listedJob.Executor != "local" || listedJob.Status != "exited" || listedJob.ExitCode == nil || *listedJob.ExitCode != 0 ||
+		listedJob.Output != "" || listedJob.NextCursor != "" || listedJob.OutputEOF {
 		t.Fatalf("unexpected executor job summary: %+v", listedJob)
 	}
 	cancel := localResult[transferSnapshot](t, gateway, "remote_cancel", map[string]any{"job": job.Job})

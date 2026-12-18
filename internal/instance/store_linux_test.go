@@ -63,8 +63,12 @@ func handle(t *testing.T, s *Store, method, params string) any {
 }
 
 func TestConfig(t *testing.T) {
-	s, root, _ := testStore(t, "")
-	if s.Workdir() != "/workspace" || s.CheckExecutor("") != nil || s.CheckExecutor("other") != nil || s.CheckExecutor("missing") == nil {
+	_, root, config := testStore(t, "")
+	s, execution, err := OpenWithExecution(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Workdir() != "/workspace" || execution.Default != "default-local" || execution.Executors["other"].Type != "local" {
 		t.Fatal("unexpected configured executors or default workdir")
 	}
 	base := testConfig(t, root, "/workspace")

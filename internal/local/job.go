@@ -9,34 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 )
-
-type status string
-
-const (
-	running   status = "running"
-	exited    status = "exited"
-	cancelled status = "cancelled"
-	timedOut  status = "timed_out"
-)
-
-type snapshot struct {
-	Instance        string `json:"instance"`
-	JobID           string `json:"job_id"`
-	Status          status `json:"status"`
-	ExitCode        *int   `json:"exit_code"`
-	Output          string `json:"output"`
-	NextCursor      string `json:"next_cursor"`
-	OutputEOF       bool   `json:"output_eof"`
-	CancelRequested bool   `json:"cancel_requested"`
-	Truncated       bool   `json:"truncated,omitempty"`
-}
 
 type job struct {
 	instance  string
 	id        string
-	index     int
+	executor  string
 	cmd       *exec.Cmd
 	startedAt time.Time
 	output    *os.File
@@ -45,9 +25,10 @@ type job struct {
 	mu              sync.Mutex
 	changed         chan struct{}
 	finished        chan struct{}
-	status          status
-	stopReason      status
+	status          string
+	stopReason      string
 	exitCode        *int
+	finishedAt      *time.Time
 	cancelRequested bool
 	logs            logRing
 	outputEOF       bool
@@ -63,7 +44,7 @@ func startJob(instance string, cmd *exec.Cmd, release func()) (*job, error) {
 	}
 	cmd.Stdout, cmd.Stderr = writer, writer
 	err = cmd.Start()
-	startedAt := time.Now()
+	startedAt := time.Now().UTC()
 	_ = writer.Close()
 	if err != nil {
 		_ = reader.Close()
@@ -71,7 +52,7 @@ func startJob(instance string, cmd *exec.Cmd, release func()) (*job, error) {
 	}
 	return &job{
 		instance: instance, cmd: cmd, startedAt: startedAt, output: reader, release: release,
-		status: running, changed: make(chan struct{}), finished: make(chan struct{}),
+		status: jobs.Running, changed: make(chan struct{}), finished: make(chan struct{}),
 	}, nil
 }
 
@@ -88,7 +69,7 @@ func (j *job) run(timeout time.Duration) {
 		j.mu.Unlock()
 	}()
 	if timeout > 0 {
-		timer := time.AfterFunc(time.Until(j.startedAt.Add(timeout)), func() { j.stop(timedOut) })
+		timer := time.AfterFunc(time.Until(j.startedAt.Add(timeout)), func() { j.stop(jobs.TimedOut) })
 		defer timer.Stop()
 	}
 
@@ -103,13 +84,15 @@ func (j *job) run(timeout time.Duration) {
 	}
 	_ = j.cmd.Wait()
 	j.release()
-	j.status = exited
+	j.status = jobs.Exited
 	if j.stopReason != "" {
 		j.status = j.stopReason
 	}
 	if code := j.cmd.ProcessState.ExitCode(); code >= 0 {
 		j.exitCode = &code
 	}
+	finishedAt := time.Now().UTC()
+	j.finishedAt = &finishedAt
 	close(j.finished)
 	j.notify()
 	j.mu.Unlock()
@@ -137,11 +120,11 @@ func (j *job) notify() {
 	j.changed = make(chan struct{})
 }
 
-func (j *job) stop(reason status) snapshot {
+func (j *job) stop(reason string) jobs.Snapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.status == running && (j.stopReason != "" || !processExited(j.cmd)) {
-		if reason == cancelled {
+	if j.status == jobs.Running && (j.stopReason != "" || !processExited(j.cmd)) {
+		if reason == jobs.Cancelled {
 			j.cancelRequested = true
 		}
 		if j.stopReason == "" {
@@ -154,15 +137,15 @@ func (j *job) stop(reason status) snapshot {
 
 // summary returns job metadata without consuming any output. The caller holds
 // mu or has exclusive access to the job before publishing it.
-func (j *job) summary() snapshot {
-	return snapshot{
-		Instance: j.instance, JobID: j.id, Status: j.status, ExitCode: j.exitCode,
+func (j *job) summary() jobs.Snapshot {
+	return jobs.Snapshot{
+		Instance: j.instance, Executor: j.executor, JobID: j.id, Status: j.status, ExitCode: j.exitCode,
 		NextCursor: "0", OutputEOF: j.outputEOF && j.logs.end == 0,
-		CancelRequested: j.cancelRequested,
+		CancelRequested: j.cancelRequested, SubmittedAt: j.startedAt, StartedAt: &j.startedAt, FinishedAt: j.finishedAt,
 	}
 }
 
-func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, completion bool) (snapshot, error) {
+func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, completion bool) (jobs.Snapshot, error) {
 	var deadline <-chan time.Time
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -171,14 +154,14 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return snapshot{}, err
+			return jobs.Snapshot{}, err
 		}
 		j.mu.Lock()
 		if !j.logs.validCursor(cursor) {
 			j.mu.Unlock()
-			return snapshot{}, errLogCursor
+			return jobs.Snapshot{}, errLogCursor
 		}
-		ready := j.status != running || (!completion && cursor < j.logs.end)
+		ready := j.status != jobs.Running || (!completion && cursor < j.logs.end)
 		if ready || deadline == nil {
 			s := j.summary()
 			output, end, truncated := j.logs.read(cursor)
@@ -197,7 +180,7 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 		case <-deadline:
 			deadline = nil
 		case <-ctx.Done():
-			return snapshot{}, ctx.Err()
+			return jobs.Snapshot{}, ctx.Err()
 		}
 	}
 }

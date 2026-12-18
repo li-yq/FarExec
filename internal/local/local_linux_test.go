@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 	"golang.org/x/sys/unix"
 )
@@ -22,13 +23,6 @@ import (
 type testStore struct {
 	command  func(name, workdir string, argv []string) *exec.Cmd
 	releases atomic.Int32
-}
-
-func (*testStore) CheckExecutor(name string) error {
-	if name != "" && name != "alias" {
-		return errors.New("unknown executor")
-	}
-	return nil
 }
 
 func (s *testStore) Command(name, workdir string, argv []string) (*exec.Cmd, func(), error) {
@@ -66,46 +60,72 @@ func TestLocalHelperProcess(t *testing.T) {
 	os.Exit(91)
 }
 
-func call[T any](t *testing.T, m *Manager, method string, params any) T {
+type testManager struct {
+	*Backend
+	rpc *jobs.Manager
+}
+
+func newManager(store commandStore) *testManager {
+	backend := New(store)
+	return &testManager{backend, jobs.NewManager("alias", map[string]jobs.Backend{"alias": backend}, false)}
+}
+
+type listResult struct {
+	Jobs       []jobs.Snapshot `json:"jobs"`
+	NextCursor string          `json:"next_cursor"`
+}
+
+func call[T any](t *testing.T, m *testManager, method string, params any) T {
 	t.Helper()
 	raw, err := json.Marshal(params)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := m.Handle(t.Context(), method, raw)
+	result, err := m.rpc.Handle(t.Context(), method, raw)
 	if err != nil {
 		t.Fatalf("%s: %v", method, err)
 	}
-	return result.(T)
+	if typed, ok := result.(T); ok {
+		return typed
+	}
+	raw, err = json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var typed T
+	if err := json.Unmarshal(raw, &typed); err != nil {
+		t.Fatal(err)
+	}
+	return typed
 }
 
-func pollArgs(s snapshot, cursor string, waitMS int, waitFor string) map[string]any {
+func pollArgs(s jobs.Snapshot, cursor string, waitMS int, waitFor string) map[string]any {
 	return map[string]any{
 		"instance": s.Instance, "job_id": s.JobID, "cursor": cursor,
 		"wait_ms": waitMS, "wait_for": waitFor,
 	}
 }
 
-func finishJob(t *testing.T, m *Manager, s snapshot, cursor string) snapshot {
+func finishJob(t *testing.T, m *testManager, s jobs.Snapshot, cursor string) jobs.Snapshot {
 	t.Helper()
 	var output strings.Builder
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		result := call[snapshot](t, m, "exec.poll", pollArgs(s, cursor, 100, "completion"))
+		result := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(s, cursor, 100, "completion"))
 		output.WriteString(result.Output)
-		if result.Status != running && result.OutputEOF {
+		if result.Status != jobs.Running && result.OutputEOF {
 			result.Output = output.String()
 			return result
 		}
 		cursor = result.NextCursor
 	}
 	t.Fatalf("job did not finish: %+v", s)
-	return snapshot{}
+	return jobs.Snapshot{}
 }
 
-func assertPublicError(t *testing.T, m *Manager, method, raw, want string) {
+func assertPublicError(t *testing.T, m *testManager, method, raw, want string) {
 	t.Helper()
-	_, err := m.Handle(t.Context(), method, json.RawMessage(raw))
+	_, err := m.rpc.Handle(t.Context(), method, json.RawMessage(raw))
 	var public rpc.PublicError
 	if !errors.As(err, &public) || !strings.Contains(public.Error(), want) {
 		t.Fatalf("%s %s: error = %v, want PublicError containing %q", method, raw, err, want)
@@ -129,20 +149,20 @@ func TestLocalPollWaitAndResume(t *testing.T) {
 	}}
 	m := newManager(store)
 	defer m.Close()
-	start := call[snapshot](t, m, "exec.start", map[string]any{
+	start := call[jobs.Snapshot](t, m, "exec.start", map[string]any{
 		"instance": "run", "command": "staged", "workdir": "/workspace/sub", "executor": "alias", "options": map[string]any{},
 	})
-	if start.Status != running || start.Output != "" || start.NextCursor != "0" || start.OutputEOF || start.ExitCode != nil || !strings.HasPrefix(start.JobID, "j-") {
+	if start.Status != jobs.Running || start.Output != "" || start.NextCursor != "0" || start.OutputEOF || start.ExitCode != nil || !strings.HasPrefix(start.JobID, "j-") {
 		t.Fatalf("invalid receipt: %+v", start)
 	}
-	ready := call[snapshot](t, m, "exec.poll", pollArgs(start, "0", 5000, "output"))
-	if ready.Status != running || ready.Output != "ready\n" || ready.NextCursor != "6" || ready.OutputEOF {
+	ready := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(start, "0", 5000, "output"))
+	if ready.Status != jobs.Running || ready.Output != "ready\n" || ready.NextCursor != "6" || ready.OutputEOF {
 		t.Fatalf("invalid output poll: %+v", ready)
 	}
 	p := pollArgs(start, "0", 30, "completion")
 	before := time.Now()
-	waited := call[snapshot](t, m, "exec.poll", p)
-	if time.Since(before) < 20*time.Millisecond || waited.Status != running || waited.Output != ready.Output || waited.NextCursor != ready.NextCursor {
+	waited := call[jobs.Snapshot](t, m, "exec.poll", p)
+	if time.Since(before) < 20*time.Millisecond || waited.Status != jobs.Running || waited.Output != ready.Output || waited.NextCursor != ready.NextCursor {
 		t.Fatalf("completion poll returned early or advanced past delivered bytes: %+v", waited)
 	}
 
@@ -154,10 +174,10 @@ func TestLocalPollWaitAndResume(t *testing.T) {
 	}
 	pollErr := make(chan error, 1)
 	go func() {
-		_, err := m.Handle(ctx, "exec.poll", raw)
+		_, err := m.rpc.Handle(ctx, "exec.poll", raw)
 		pollErr <- err
 	}()
-	if page := call[listResult](t, m, "exec.list", map[string]any{"instance": "run", "status": "running"}); len(page.Jobs) != 1 || page.Jobs[0].NextCursor != "0" {
+	if page := call[listResult](t, m, "exec.list", map[string]any{"instance": "run", "status": "running"}); len(page.Jobs) != 1 || page.Jobs[0].Executor != "alias" {
 		t.Fatalf("list while waiting: %+v", page)
 	}
 	cancel()
@@ -176,10 +196,10 @@ func TestLocalPollWaitAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminal := finishJob(t, m, start, ready.NextCursor)
-	if terminal.Status != exited || terminal.ExitCode == nil || *terminal.ExitCode != 7 || terminal.Output != "done 世界\n" || terminal.CancelRequested || store.releases.Load() != 1 {
+	if terminal.Status != jobs.Exited || terminal.ExitCode == nil || *terminal.ExitCode != 7 || terminal.Output != "done 世界\n" || terminal.CancelRequested || store.releases.Load() != 1 {
 		t.Fatalf("wrong terminal snapshot: %+v (releases=%d)", terminal, store.releases.Load())
 	}
-	if eof := call[snapshot](t, m, "exec.poll", pollArgs(start, terminal.NextCursor, 0, "")); !eof.OutputEOF || eof.Output != "" || eof.NextCursor != terminal.NextCursor {
+	if eof := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(start, terminal.NextCursor, 0, "")); !eof.OutputEOF || eof.Output != "" || eof.NextCursor != terminal.NextCursor {
 		t.Fatalf("poll at EOF: %+v", eof)
 	}
 }
@@ -188,14 +208,14 @@ func TestLocalStopAndReap(t *testing.T) {
 	store := &testStore{}
 	m := newManager(store)
 	defer m.Close()
-	start := func(extra map[string]any) snapshot {
+	start := func(extra map[string]any) jobs.Snapshot {
 		t.Helper()
 		extra["instance"], extra["command"] = "run", "blocked"
-		return call[snapshot](t, m, "exec.start", extra)
+		return call[jobs.Snapshot](t, m, "exec.start", extra)
 	}
-	pid := func(s snapshot) int {
+	pid := func(s jobs.Snapshot) int {
 		t.Helper()
-		j, err := m.lookup(jobParams{Instance: s.Instance, JobID: s.JobID})
+		j, err := m.lookup(jobs.JobParams{Instance: s.Instance, JobID: s.JobID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +231,7 @@ func TestLocalStopAndReap(t *testing.T) {
 
 	job := start(map[string]any{})
 	jobPID := pid(job)
-	ready := call[snapshot](t, m, "exec.poll", pollArgs(job, "0", 5000, "output"))
+	ready := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(job, "0", 5000, "output"))
 	if ready.Output != "ready\n" {
 		t.Fatalf("job did not start: %+v", ready)
 	}
@@ -224,12 +244,12 @@ func TestLocalStopAndReap(t *testing.T) {
 	go func() { memberDone <- member.Wait() }()
 	defer member.Process.Kill()
 	for range 2 {
-		ack := call[snapshot](t, m, "exec.cancel", jobParams{Instance: job.Instance, JobID: job.JobID})
-		if !ack.CancelRequested || ack.Output != "" || ack.NextCursor != "0" || ack.Status != running && ack.Status != cancelled {
+		ack := call[jobs.Snapshot](t, m, "exec.cancel", jobs.JobParams{Instance: job.Instance, JobID: job.JobID})
+		if !ack.CancelRequested || ack.Output != "" || ack.NextCursor != "0" || ack.Status != jobs.Running && ack.Status != jobs.Cancelled {
 			t.Fatalf("cancel acknowledgement: %+v", ack)
 		}
 	}
-	if final := finishJob(t, m, job, ready.NextCursor); final.Status != cancelled || !final.CancelRequested || final.Output != "" {
+	if final := finishJob(t, m, job, ready.NextCursor); final.Status != jobs.Cancelled || !final.CancelRequested || final.Output != "" {
 		t.Fatalf("cancelled job: %+v", final)
 	}
 	assertReaped(jobPID)
@@ -245,7 +265,7 @@ func TestLocalStopAndReap(t *testing.T) {
 
 	job = start(map[string]any{"timeout_ms": 20})
 	jobPID = pid(job)
-	if final := finishJob(t, m, job, "0"); final.Status != timedOut || final.CancelRequested {
+	if final := finishJob(t, m, job, "0"); final.Status != jobs.TimedOut || final.CancelRequested {
 		t.Fatalf("timed out job: %+v", final)
 	}
 	assertReaped(jobPID)
@@ -254,7 +274,7 @@ func TestLocalStopAndReap(t *testing.T) {
 	jobPID = pid(job)
 	m.Close()
 	assertReaped(jobPID)
-	if final := finishJob(t, m, job, "0"); final.Status != cancelled || !final.CancelRequested || store.releases.Load() != 3 {
+	if final := finishJob(t, m, job, "0"); final.Status != jobs.Cancelled || !final.CancelRequested || store.releases.Load() != 3 {
 		t.Fatalf("shutdown snapshot: %+v (releases=%d)", final, store.releases.Load())
 	}
 	assertPublicError(t, m, "exec.start", `{"instance":"run","command":"blocked"}`, "closed")
@@ -270,7 +290,7 @@ func TestLocalCloseDuringStart(t *testing.T) {
 	m := newManager(store)
 	startDone := make(chan error, 1)
 	go func() {
-		_, err := m.Handle(t.Context(), "exec.start", json.RawMessage(`{"instance":"run","command":"blocked"}`))
+		_, err := m.rpc.Handle(t.Context(), "exec.start", json.RawMessage(`{"instance":"run","command":"blocked"}`))
 		startDone <- err
 	}()
 	<-entered
@@ -314,7 +334,7 @@ func TestLocalListScopeAndPagination(t *testing.T) {
 	defer peer.Close()
 	var ids []string
 	for _, name := range []string{"run", "other", "run"} {
-		s := call[snapshot](t, m, "exec.start", map[string]any{"instance": name, "command": "empty"})
+		s := call[jobs.Snapshot](t, m, "exec.start", map[string]any{"instance": name, "command": "empty"})
 		ids = append(ids, s.JobID)
 		finishJob(t, m, s, "0")
 	}
@@ -324,7 +344,7 @@ func TestLocalListScopeAndPagination(t *testing.T) {
 		t.Fatalf("first page: %+v", page)
 	}
 	query["cursor"] = page.NextCursor
-	newJob := call[snapshot](t, m, "exec.start", map[string]any{"instance": "run", "command": "empty"})
+	newJob := call[jobs.Snapshot](t, m, "exec.start", map[string]any{"instance": "run", "command": "empty"})
 	finishJob(t, m, newJob, "0")
 	last := call[listResult](t, m, "exec.list", query)
 	if len(last.Jobs) != 1 || last.Jobs[0].JobID != ids[0] || last.NextCursor != "" {
@@ -340,7 +360,7 @@ func TestLocalListScopeAndPagination(t *testing.T) {
 	assertPublicError(t, peer, "exec.list", fmt.Sprintf(`{"instance":"run","status":"exited","cursor":%q}`, page.NextCursor), "list cursor")
 	assertPublicError(t, m, "exec.poll", fmt.Sprintf(`{"instance":"other","job_id":%q}`, ids[0]), "unavailable")
 	assertPublicError(t, peer, "exec.cancel", fmt.Sprintf(`{"instance":"run","job_id":%q}`, ids[0]), "unavailable")
-	fresh := call[snapshot](t, peer, "exec.start", map[string]any{"instance": "run", "command": "empty"})
+	fresh := call[jobs.Snapshot](t, peer, "exec.start", map[string]any{"instance": "run", "command": "empty"})
 	if slices.Contains(ids, fresh.JobID) || fresh.JobID == newJob.JobID {
 		t.Fatalf("second connection reused job ID %q", fresh.JobID)
 	}
@@ -369,14 +389,14 @@ func TestLocalValidationAndStartupFailure(t *testing.T) {
 		{"exec.poll", `{"cursor":"list:j-x::"}`, "log cursor"},
 		{"exec.list", `{"limit":0}`, "limit"},
 		{"exec.list", `{"cursor":"0"}`, "list cursor"},
-		{"exec.list", `{"status":"queued"}`, "status"},
+		{"exec.list", `{"status":"unknown"}`, "status"},
 	} {
 		assertPublicError(t, m, tc.method, tc.raw, tc.want)
 	}
 	if store.releases.Load() != 0 {
 		t.Fatal("invalid request reached process startup")
 	}
-	_, err := m.Handle(t.Context(), "exec.start", json.RawMessage(`{"instance":"run","command":"x"}`))
+	_, err := m.rpc.Handle(t.Context(), "exec.start", json.RawMessage(`{"instance":"run","command":"x"}`))
 	if err != rpc.PublicError("cannot start local sandbox") || store.releases.Load() != 1 {
 		t.Fatalf("startup error = %v, releases = %d", err, store.releases.Load())
 	}

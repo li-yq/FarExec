@@ -12,6 +12,7 @@ import (
 
 	"farexec/internal/fileservice"
 	"farexec/internal/instance"
+	"farexec/internal/jobs"
 	"farexec/internal/local"
 	"farexec/internal/rpc"
 )
@@ -43,16 +44,34 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		instructions = filepath.Join(filepath.Dir(path), instructions)
 	}
 	var store *instance.Store
-	var manager *local.Manager
+	var manager *jobs.Manager
 	var closeJobs func()
 	if cfg.Isolation != nil || cfg.Execution != nil || cfg.Executors != nil {
-		var err error
-		store, err = instance.Open(path)
+		loaded, execution, err := instance.OpenWithExecution(path)
 		if err != nil {
 			return err
 		}
-		manager = local.New(store)
-		closeJobs = sync.OnceFunc(manager.Close)
+		store = loaded
+		backends := make(map[string]jobs.Backend, len(execution.Executors))
+		var localBackends []*local.Backend
+		for name, config := range execution.Executors {
+			switch config.Type {
+			case "local":
+				backend := local.New(store)
+				backends[name] = backend
+				localBackends = append(localBackends, backend)
+			case "slurm":
+				return errors.New("slurm backend is not yet available")
+			}
+		}
+		manager = jobs.NewManager(execution.Default, backends, false)
+		closeJobs = sync.OnceFunc(func() {
+			var active sync.WaitGroup
+			for _, backend := range localBackends {
+				active.Go(backend.Close)
+			}
+			active.Wait()
+		})
 		defer closeJobs()
 	}
 	return rpc.ServeWithInputDone(ctx, in, out, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
