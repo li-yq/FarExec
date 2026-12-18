@@ -23,6 +23,10 @@ func TestLoadConfig(t *testing.T) {
 		{name: "poll wait invalid", input: "[rpc]\npoll_wait_ms = 0", wantError: "poll_wait_ms"},
 		{name: "default yield invalid", input: "[tools]\ndefault_yield_time_ms = -1", wantError: "default_yield_time_ms"},
 		{name: "max yield overflow", input: "[tools]\nmax_yield_time_ms = 9223372036854775807", wantError: "max_yield_time_ms"},
+		{name: "relative local root", input: "[transfer]\nlocal_roots = ['relative']", wantError: "transfer.local_roots"},
+		{name: "dotdot local root", input: "[transfer]\nlocal_roots = ['/data/../etc']", wantError: "transfer.local_roots"},
+		{name: "local root with NUL", input: `[transfer]
+local_roots = ["/data/\u0000"]`, wantError: "transfer.local_roots"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -38,6 +42,17 @@ func TestLoadConfig(t *testing.T) {
 				t.Fatalf("expected timeout %v, got %v, %v", test.wantTimeout, timeout, err)
 			}
 		})
+	}
+}
+
+func TestLoadTransferRoots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[transfer]\nlocal_roots = ['/absolute/path']"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadConfig(path)
+	if err != nil || len(cfg.Transfer.LocalRoots) != 1 || cfg.Transfer.LocalRoots[0] != "/absolute/path" {
+		t.Fatalf("unexpected local roots: %v, %v", cfg.Transfer.LocalRoots, err)
 	}
 }
 

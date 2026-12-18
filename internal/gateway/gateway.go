@@ -10,6 +10,7 @@ import (
 
 	"farexec/internal/resource"
 	"farexec/internal/rpc"
+	"farexec/internal/transfer"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -33,6 +34,8 @@ type discovery struct {
 	timeout                          time.Duration
 	pollWait, defaultYield, maxYield time.Duration
 	conns                            connections
+	transfers                        *transfer.Manager
+	localRoots                       []string
 }
 
 // Run serves the gateway tools over MCP stdio.
@@ -48,8 +51,11 @@ func Run(ctx context.Context, configPath string) error {
 		defaultYield: cfg.defaultYield,
 		maxYield:     cfg.maxYield,
 		conns:        connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
+		transfers:    transfer.New(),
+		localRoots:   cfg.Transfer.LocalRoots,
 	}
 	defer d.conns.close()
+	defer d.transfers.Close()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "farexec", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
@@ -59,6 +65,7 @@ func Run(ctx context.Context, configPath string) error {
 	d.addInstanceTools(server)
 	d.addFileTools(server)
 	d.addJobTools(server)
+	d.addTransferTool(server)
 	err = server.Run(ctx, &mcp.StdioTransport{})
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return nil

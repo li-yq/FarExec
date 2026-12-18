@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"farexec/internal/rpc"
+	"farexec/internal/transfer"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -19,6 +20,8 @@ type testHandler func(context.Context, string, json.RawMessage) (any, error)
 
 func connectTools(t *testing.T, d *discovery, handlers map[string]testHandler) *mcp.ClientSession {
 	t.Helper()
+	d.transfers = transfer.New()
+	t.Cleanup(d.transfers.Close)
 	d.conns.clients = make(map[string]*rpc.Client)
 	d.conns.stop = make(chan struct{})
 	for alias, handle := range handlers {
@@ -39,6 +42,7 @@ func connectTools(t *testing.T, d *discovery, handlers map[string]testHandler) *
 	d.addInstanceTools(server)
 	d.addFileTools(server)
 	d.addJobTools(server)
+	d.addTransferTool(server)
 	client := mcp.NewClient(&mcp.Implementation{Name: "client-test"}, nil)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), serverTransport, nil)
@@ -232,8 +236,8 @@ func TestJobToolsPollBudgetAndCursor(t *testing.T) {
 	if cancelled.Job != job || cancelled.Status != "running" || !cancelled.CancelRequested {
 		t.Fatalf("unexpected cancel receipt: %+v", cancelled)
 	}
-	if result := callTool(t, session, "remote_jobs", map[string]any{}); !result.IsError {
-		t.Fatal("job list accepted an omitted target")
+	if offline := toolResult[transferJobsResult](t, session, "remote_jobs", nil); offline.Scope != "gateway_transfers" || offline.Jobs == nil || len(offline.Jobs) != 0 {
+		t.Fatalf("unexpected gateway job list: %+v", offline)
 	}
 }
 

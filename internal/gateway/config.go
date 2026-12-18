@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"farexec/internal/resource"
@@ -36,6 +38,9 @@ type config struct {
 		DefaultYieldTimeMS *int64 `toml:"default_yield_time_ms"`
 		MaxYieldTimeMS     *int64 `toml:"max_yield_time_ms"`
 	} `toml:"tools"`
+	Transfer struct {
+		LocalRoots []string `toml:"local_roots"`
+	} `toml:"transfer"`
 	pollWait, defaultYield, maxYield time.Duration
 }
 
@@ -70,6 +75,11 @@ func loadConfig(path string) (config, time.Duration, error) {
 			return cfg, 0, fmt.Errorf("remote %q: invalid command prefix", alias)
 		}
 	}
+	for i, root := range cfg.Transfer.LocalRoots {
+		if !filepath.IsAbs(root) || strings.ContainsRune(root, 0) || hasParentSegment(root) {
+			return cfg, 0, fmt.Errorf("transfer.local_roots[%d] must be an absolute path without NUL or '..'", i)
+		}
+	}
 	timeout, err := durationSetting("rpc.request_timeout_ms", cfg.RPC.RequestTimeoutMS, defaultRequestTimeout, 1)
 	if err != nil {
 		return cfg, 0, err
@@ -101,6 +111,15 @@ func durationSetting(name string, ms *int64, fallback time.Duration, minMS int64
 		return 0, fmt.Errorf("%s must be a duration in milliseconds of at least %d within the supported range", name, minMS)
 	}
 	return time.Duration(*ms) * time.Millisecond, nil
+}
+
+func hasParentSegment(name string) bool {
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func parseTarget(raw string) (resource.URI, error) {
