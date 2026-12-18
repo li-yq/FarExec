@@ -66,6 +66,16 @@ description = "远端测试"
 | `remote_list(target="remote://dev")` | 启动本地 Executor，读取完整说明 |
 | `remote_list(target="remote://alpha")` | 通过 SSH 查询说明，失败时保留本地描述并报告错误 |
 
+### 使用受限的 SSH 密钥
+
+可在 Executor 的 `authorized_keys` 中为专用公钥指定 `farexec wrapper` 作为强制命令。将下面的路径和公钥替换为实际值。
+
+```text
+restrict,command="/absolute/path/to/farexec wrapper --config /absolute/path/to/executor.toml" ssh-ed25519 <public-key>
+```
+
+Gateway 使用上例的 `ssh -T alpha farexec` 和 `escape = "posix"`。`wrapper` 从 `SSH_ORIGINAL_COMMAND` 读取参数，直接运行 `rpc`、`pull` 或 `push`，保留文件路径中的空格和引号。`--config` 由服务端的强制命令指定。部署时应确保受限作业无法改写二进制和配置文件。
+
 ## 在本机运行隔离作业
 
 使用上面的 `dev` 配置。Gateway 直接启动本机的 `farexec rpc`，local 后端再通过 bwrap 执行作业。把以下内容追加到本机的 `executor.toml`，将 `root` 替换为当前用户独占的可写绝对目录。修改配置后重启 Gateway 以重新建立 RPC 连接。
