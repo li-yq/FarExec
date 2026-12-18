@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"sync"
 	"syscall"
 	"time"
+
+	"farexec/internal/diagnostics"
 )
 
 type job struct {
@@ -23,8 +26,10 @@ type job struct {
 }
 
 type stream struct {
-	source *os.File
-	target *os.File
+	source     *os.File
+	target     *os.File
+	pullStderr *diagnostics.Stderr
+	pushStderr *diagnostics.Stderr
 }
 
 func (s stream) close() {
@@ -50,12 +55,10 @@ func launch(pull, push *exec.Cmd) (stream, error) {
 		return stream{}, errors.New("cannot open transfer target pipe")
 	}
 	defer pushIn.Close()
-	s := stream{source, target}
+	s := stream{source: source, target: target, pullStderr: &diagnostics.Stderr{}, pushStderr: &diagnostics.Stderr{}}
 
-	// All streams are files or the null device. Cmd.Wait therefore has no
-	// internal I/O goroutines to wait on, and diagnostics cannot block a job.
-	pull.Stdin, pull.Stdout, pull.Stderr = nil, pullOut, nil
-	push.Stdin, push.Stdout, push.Stderr = pushIn, nil, nil
+	pull.Stdin, pull.Stdout, pull.Stderr = nil, pullOut, s.pullStderr
+	push.Stdin, push.Stdout, push.Stderr = pushIn, nil, s.pushStderr
 	if err := startProcess(pull, "pull"); err != nil {
 		s.close()
 		return stream{}, err
@@ -71,13 +74,15 @@ func launch(pull, push *exec.Cmd) (stream, error) {
 
 func startProcess(cmd *exec.Cmd, stage string) error {
 	// Disable os/exec's context watcher. Job cancellation owns group signaling.
-	cmd.Cancel, cmd.WaitDelay = nil, 0
+	// Bound the stderr drain if a descendant inherited the descriptor.
+	cmd.Cancel, cmd.WaitDelay = nil, 500*time.Millisecond
 	err := cmd.Start()
 	closeExtraFiles(cmd)
 	if errors.Is(err, syscall.E2BIG) {
 		return fmt.Errorf("%s transfer command exceeds argument size limits. Split the file list or use a directory", stage)
 	}
 	if err != nil {
+		slog.Warn("cannot start transfer endpoint", "component", "gateway", "stage", stage, "error", err)
 		return fmt.Errorf("cannot start transfer %s endpoint", stage)
 	}
 	return nil
@@ -141,6 +146,10 @@ func (j *job) run(pull, push *exec.Cmd, s stream) {
 		}
 	}
 
+	if status == failed {
+		slog.Warn("file transfer failed", "component", "gateway", "job", j.snapshot.Job, "stage", stage,
+			"error", message, "pull_stderr", s.pullStderr.Take(), "push_stderr", s.pushStderr.Take())
+	}
 	j.mu.Lock()
 	j.snapshot.Status, j.snapshot.Stage, j.snapshot.Error = status, stage, message
 	// The target may have created directories before accepting archive data.
