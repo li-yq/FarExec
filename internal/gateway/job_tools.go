@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"farexec/internal/jobs"
 	"farexec/internal/resource"
 	"farexec/internal/transfer"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -55,6 +56,7 @@ type jobsInput struct {
 
 type jobSnapshot struct {
 	Instance        string `json:"instance"`
+	Executor        string `json:"executor,omitempty"`
 	JobID           string `json:"job_id"`
 	Status          string `json:"status"`
 	ExitCode        *int   `json:"exit_code"`
@@ -64,18 +66,27 @@ type jobSnapshot struct {
 	CancelRequested bool   `json:"cancel_requested"`
 	Truncated       bool   `json:"truncated,omitempty"`
 	Job             string `json:"job"`
+	PollError       string `json:"poll_error,omitempty" jsonschema:"The job fields contain the last confirmed snapshot when polling fails."`
 }
 
-type execResult struct {
-	jobSnapshot
-	PollError string `json:"poll_error,omitempty" jsonschema:"Polling failed after submission. The other fields contain the last confirmed job snapshot."`
+type jobSummary struct {
+	Instance    string `json:"instance"`
+	Executor    string `json:"executor,omitempty"`
+	JobID       string `json:"job_id"`
+	Status      string `json:"status,omitempty"`
+	ExitCode    *int   `json:"exit_code"`
+	SubmittedAt string `json:"submitted_at,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+	Job         string `json:"job"`
+	PollError   string `json:"poll_error,omitempty"`
 }
 
 type jobsResult struct {
-	Jobs       []jobSnapshot `json:"jobs"`
-	NextCursor string        `json:"next_cursor,omitempty"`
-	Target     string        `json:"target"`
-	Scope      string        `json:"scope"`
+	Jobs       []jobSummary `json:"jobs"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+	Target     string       `json:"target"`
+	Scope      string       `json:"scope"`
 }
 
 type transferJobsResult struct {
@@ -86,6 +97,7 @@ type transferJobsResult struct {
 
 type jobParams struct {
 	Instance string `json:"instance"`
+	Executor string `json:"executor,omitempty"`
 	JobID    string `json:"job_id"`
 }
 
@@ -101,7 +113,7 @@ func (d *discovery) addJobTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{Name: "remote_exec", Description: "Start a command in an instance and optionally wait for output."}, d.exec)
 	mcp.AddTool(server, &mcp.Tool{Name: "remote_poll", Description: "Wait for job output, transfer progress, or completion.", OutputSchema: snapshotSchema}, d.poll)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "remote_jobs", Description: "List jobs scoped to an executor connection or transfers on this gateway.",
+		Name: "remote_jobs", Description: "List visible command jobs on a remote or transfers on this gateway.",
 		OutputSchema: eitherSchema[jobsResult, transferJobsResult](),
 	}, d.jobs)
 	mcp.AddTool(server, &mcp.Tool{Name: "remote_cancel", Description: "Request cancellation of a job or transfer.", OutputSchema: snapshotSchema}, d.cancelJob)
@@ -119,32 +131,54 @@ func eitherSchema[A, B any]() *jsonschema.Schema {
 	return &jsonschema.Schema{Type: "object", OneOf: []*jsonschema.Schema{a, b}}
 }
 
-func parseJob(raw string) (resource.URI, string, error) {
+func parseJob(raw string) (string, jobParams, error) {
 	if rest, ok := strings.CutPrefix(raw, "job://"); ok {
 		u, err := resource.Parse("remote://" + rest)
-		id := strings.TrimPrefix(u.Path, "/")
-		if err == nil && u.Instance != "" && id != "" && !strings.Contains(id, "/") &&
-			strings.IndexFunc(id, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0 && u.String() == "remote://"+rest {
-			return u, id, nil
+		if err == nil && u.Instance != "" && u.String() == "remote://"+rest {
+			path := strings.TrimPrefix(u.Path, "/")
+			executor, id, hasExecutor := strings.Cut(path, "/")
+			if !hasExecutor {
+				// Older Executors issued references with only the job ID.
+				executor, id = "", path
+			}
+			if id != "" && !strings.Contains(id, "/") && (!hasExecutor || executor != "") &&
+				strings.IndexFunc(path, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0 {
+				return u.Remote, jobParams{Instance: u.Instance, Executor: executor, JobID: id}, nil
+			}
 		}
 	}
-	return resource.URI{}, "", errors.New("job must be a job URI such as job://prep@alpha/j-123")
+	return "", jobParams{}, errors.New("job must be a job URI such as job://prep@alpha/local/j-123")
 }
 
-func (s *jobSnapshot) setJob(remote, instance, id string) error {
-	u := resource.URI{Remote: remote, Instance: s.Instance, Path: "/" + s.JobID}
+func jobURI(remote string, p jobParams) (string, error) {
+	path := "/" + p.JobID
+	if p.Executor != "" {
+		path = "/" + p.Executor + path
+	}
+	u := resource.URI{Remote: remote, Instance: p.Instance, Path: path}
 	job := "job://" + strings.TrimPrefix(u.String(), "remote://")
-	parsed, _, err := parseJob(job)
-	if err != nil || parsed != u || instance != "" && s.Instance != instance || id != "" && s.JobID != id || s.NextCursor == "" {
+	alias, parsed, err := parseJob(job)
+	if err != nil || alias != remote || parsed != p {
+		return "", errors.New("remote RPC returned an invalid job identity")
+	}
+	return job, nil
+}
+
+func validJobStatus(status string) bool {
+	return status == jobs.Queued || status == jobs.Running || jobs.Terminal(status)
+}
+
+func (s *jobSnapshot) setJob(remote string, expected jobParams) error {
+	if s.NextCursor == "" || s.Instance != expected.Instance ||
+		expected.Executor != "" && s.Executor != expected.Executor || expected.JobID != "" && s.JobID != expected.JobID {
 		return errors.New("remote RPC returned an invalid job snapshot")
 	}
-	switch s.Status {
-	case "running", "exited", "cancelled", "timed_out":
-	default:
+	if !validJobStatus(s.Status) {
 		return errors.New("remote RPC returned an invalid job status")
 	}
-	s.Job = job
-	return nil
+	var err error
+	s.Job, err = jobURI(remote, jobParams{Instance: s.Instance, Executor: s.Executor, JobID: s.JobID})
+	return err
 }
 
 func (d *discovery) yieldDuration(ms *int64) (time.Duration, error) {
@@ -157,14 +191,14 @@ func (d *discovery) yieldDuration(ms *int64) (time.Duration, error) {
 	return time.Duration(min(*ms, d.maxYield.Milliseconds())) * time.Millisecond, nil
 }
 
-func (d *discovery) exec(ctx context.Context, _ *mcp.CallToolRequest, input execInput) (*mcp.CallToolResult, execResult, error) {
+func (d *discovery) exec(ctx context.Context, _ *mcp.CallToolRequest, input execInput) (*mcp.CallToolResult, jobSnapshot, error) {
 	u, err := parseInstanceTarget(input.Target)
 	if err != nil {
-		return nil, execResult{}, err
+		return nil, jobSnapshot{}, err
 	}
 	yield, err := d.yieldDuration(input.YieldTimeMS)
 	if err != nil {
-		return nil, execResult{}, err
+		return nil, jobSnapshot{}, err
 	}
 	deadline := time.Now().Add(yield)
 	params := struct {
@@ -175,28 +209,22 @@ func (d *discovery) exec(ctx context.Context, _ *mcp.CallToolRequest, input exec
 		Options   *execOptions `json:"options,omitempty"`
 		TimeoutMS *int64       `json:"timeout_ms,omitempty"`
 	}{u.Instance, input.Command, input.Workdir, input.Executor, input.Options, input.TimeoutMS}
-	var result execResult
-	if err := d.call(ctx, u.Remote, "exec.start", params, &result.jobSnapshot); err != nil {
-		return nil, execResult{}, err
+	var result jobSnapshot
+	if err := d.call(ctx, u.Remote, "exec.start", params, &result); err != nil {
+		return nil, jobSnapshot{}, err
 	}
-	if err := result.setJob(u.Remote, u.Instance, ""); err != nil {
-		return nil, execResult{}, err
+	if err := result.setJob(u.Remote, jobParams{Instance: u.Instance}); err != nil {
+		return nil, jobSnapshot{}, err
 	}
-	if time.Until(deadline) <= 0 || result.OutputEOF {
+	if time.Until(deadline) <= 0 || result.Output != "" || result.OutputEOF || result.Truncated || result.PollError != "" {
 		return nil, result, nil
 	}
 	polled, err := d.pollUntil(ctx, deadline, u.Remote, pollParams{
-		jobParams: jobParams{Instance: u.Instance, JobID: result.JobID},
+		jobParams: jobParams{Instance: u.Instance, Executor: result.Executor, JobID: result.JobID},
 		Cursor:    &result.NextCursor,
 		WaitFor:   "output",
-	})
-	if polled.Job != "" {
-		result.jobSnapshot = polled
-	}
-	if err != nil {
-		result.PollError = err.Error()
-	}
-	return nil, result, nil
+	}, result)
+	return nil, polled, err
 }
 
 func (d *discovery) poll(ctx context.Context, _ *mcp.CallToolRequest, input pollInput) (*mcp.CallToolResult, any, error) {
@@ -218,25 +246,24 @@ func (d *discovery) poll(ctx context.Context, _ *mcp.CallToolRequest, input poll
 		result, err := d.transfers.Poll(ctx, input.Job, yield, waitFor)
 		return nil, result, err
 	}
-	u, id, err := parseJob(input.Job)
+	remote, ref, err := parseJob(input.Job)
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := d.pollUntil(ctx, time.Now().Add(yield), u.Remote, pollParams{
-		jobParams: jobParams{Instance: u.Instance, JobID: id},
+	result, err := d.pollUntil(ctx, time.Now().Add(yield), remote, pollParams{
+		jobParams: ref,
 		Cursor:    input.Cursor,
 		WaitFor:   waitFor,
-	})
+	}, jobSnapshot{})
 	return nil, result, err
 }
 
-func (d *discovery) pollUntil(ctx context.Context, deadline time.Time, remote string, params pollParams) (jobSnapshot, error) {
+func (d *discovery) pollUntil(ctx context.Context, deadline time.Time, remote string, params pollParams, last jobSnapshot) (jobSnapshot, error) {
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
 	// Reserve part of the RPC timeout for transport and response encoding.
 	maxWait := min(d.pollWait, d.timeout/2, maxExecutorPollWait)
-	var last jobSnapshot
 	startCursor := "0"
 	if params.Cursor != nil && *params.Cursor != "" {
 		startCursor = *params.Cursor
@@ -244,18 +271,24 @@ func (d *discovery) pollUntil(ctx context.Context, deadline time.Time, remote st
 	for {
 		params.WaitMS = max(0, min(time.Until(deadline), maxWait).Milliseconds())
 		var snapshot jobSnapshot
-		if err := d.call(ctx, remote, "exec.poll", params, &snapshot); err != nil {
-			return last, err
+		err := d.call(ctx, remote, "exec.poll", params, &snapshot)
+		if err == nil {
+			err = snapshot.setJob(remote, params.jobParams)
 		}
-		if err := snapshot.setJob(remote, params.Instance, params.JobID); err != nil {
-			return last, err
+		if err != nil {
+			if last.Job == "" {
+				return jobSnapshot{}, err
+			}
+			last.PollError = err.Error()
+			return last, nil
 		}
-		if snapshot.Status != "running" || params.WaitMS == 0 || time.Until(deadline) < time.Millisecond ||
+		if jobs.Terminal(snapshot.Status) || snapshot.PollError != "" || params.WaitMS == 0 || time.Until(deadline) < time.Millisecond ||
 			params.WaitFor == "output" && (snapshot.Output != "" || snapshot.OutputEOF || snapshot.Truncated || snapshot.NextCursor != startCursor) {
 			return snapshot, nil
 		}
 		// Every poll reads from the caller's cursor. Intermediate snapshots may
 		// be discarded while waiting for completion without losing their logs.
+		params.Executor = snapshot.Executor
 		last = snapshot
 	}
 }
@@ -297,15 +330,30 @@ func (d *discovery) jobs(ctx context.Context, _ *mcp.CallToolRequest, input jobs
 		return nil, nil, err
 	}
 	for i := range result.Jobs {
-		if err := result.Jobs[i].setJob(u.Remote, u.Instance, ""); err != nil {
+		s := &result.Jobs[i]
+		if u.Instance != "" && s.Instance != u.Instance {
+			return nil, nil, errors.New("remote RPC returned a job outside the requested instance")
+		}
+		if !validJobStatus(s.Status) && (s.Status != "" || s.PollError == "") {
+			return nil, nil, errors.New("remote RPC returned an invalid job status")
+		}
+		var err error
+		s.Job, err = jobURI(u.Remote, jobParams{Instance: s.Instance, Executor: s.Executor, JobID: s.JobID})
+		if err != nil {
 			return nil, nil, err
 		}
 	}
 	if result.Jobs == nil {
-		result.Jobs = []jobSnapshot{}
+		result.Jobs = []jobSummary{}
 	}
 	result.Target = *input.Target
-	result.Scope = "executor_connection"
+	switch result.Scope {
+	case "": // Older Executors only list jobs from their own RPC connection.
+		result.Scope = "executor_connection"
+	case "executor_connection", "remote_jobs":
+	default:
+		return nil, nil, errors.New("remote RPC returned an invalid job list scope")
+	}
 	return nil, result, nil
 }
 
@@ -314,15 +362,15 @@ func (d *discovery) cancelJob(ctx context.Context, _ *mcp.CallToolRequest, input
 		result, err := d.transfers.Cancel(input.Job)
 		return nil, result, err
 	}
-	u, id, err := parseJob(input.Job)
+	remote, ref, err := parseJob(input.Job)
 	if err != nil {
 		return nil, nil, err
 	}
 	var result jobSnapshot
-	if err := d.call(ctx, u.Remote, "exec.cancel", jobParams{Instance: u.Instance, JobID: id}, &result); err != nil {
+	if err := d.call(ctx, remote, "exec.cancel", ref, &result); err != nil {
 		return nil, nil, err
 	}
-	if err := result.setJob(u.Remote, u.Instance, id); err != nil {
+	if err := result.setJob(remote, ref); err != nil {
 		return nil, nil, err
 	}
 	return nil, result, nil
