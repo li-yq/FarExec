@@ -11,6 +11,8 @@ go test ./...
 go build -o ./farexec ./cmd/farexec
 ```
 
+每次推送到 GitHub 时，**Test and build** 工作流会运行启用竞态检测的 Go 测试，并构建静态链接的 Linux x86-64 可执行文件。测试通过后可在该次运行的 **Artifacts** 中下载 `farexec-linux-amd64`。解开下载包中的 `farexec-linux-amd64.tar.gz` 可得到带执行权限的 `farexec`。
+
 在支持 bwrap 的 Linux 主机上，可启用真实隔离测试。测试使用临时配置和工作区，无需登录 SSH 或连接集群。
 
 ```sh

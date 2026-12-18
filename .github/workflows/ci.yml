@@ -1,0 +1,39 @@
+name: Test and build
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests with the race detector
+        run: go test -mod=readonly -race ./...
+
+      - name: Build and package the Linux x86-64 executable
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p dist
+          go build -mod=readonly -trimpath -o dist/farexec ./cmd/farexec
+          ./dist/farexec gateway --help
+          tar -C dist -czf dist/farexec-linux-amd64.tar.gz farexec
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: farexec-linux-amd64
+          path: dist/farexec-linux-amd64.tar.gz
+          if-no-files-found: error
