@@ -1,6 +1,7 @@
 package slurm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -179,7 +180,7 @@ func TestSubmissionAndLogResume(t *testing.T) {
 	if _, err := reconnected.List(t.Context(), "run"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	first, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000, WaitFor: "completion"})
 	if err != nil || first.Status != jobs.Exited || first.ExitCode == nil || *first.ExitCode != 17 ||
 		len(first.Output) != logPageSize-1 || !first.Truncated || first.OutputEOF {
 		t.Fatalf("first log page: status %s, exit %v, bytes %d, cursor %q, truncated %t, EOF %t, err %v",
@@ -222,7 +223,7 @@ func TestLostReceiptRecoveryBatchesAndVerifiesCancellation(t *testing.T) {
 	markDue(b, job)
 	f.queueRows(t, "817", "PENDING", job.JobID, r.SubmittedAt)
 	f.write(t, "sacct.fail", "accounting temporarily unavailable")
-	poll, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	poll, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000})
 	if err != nil || poll.Status != jobs.Queued || poll.OutputEOF || f.read(t, "sacct.calls") != "called\n" {
 		t.Fatalf("active queue recovery = %+v, %v", poll, err)
 	}
@@ -261,7 +262,7 @@ func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
 	f.queueRows(t, "919", "RUNNING", r.ID, r.SubmittedAt)
 	job := jobs.JobParams{Instance: r.Instance, Executor: r.Executor, JobID: r.ID}
 	for range 2 {
-		if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job}); err != errIdentity {
+		if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000}); err != errIdentity {
 			t.Fatalf("ambiguous cluster match: %v", err)
 		}
 	}
@@ -273,7 +274,7 @@ func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
 	}
 	markDue(b, job)
 	f.write(t, "squeue.fail", "controller connection timed out")
-	if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job}); err != errQuery {
+	if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000}); err != errQuery {
 		t.Fatalf("controller failure = %v", err)
 	}
 	b.mu.Lock()
@@ -281,6 +282,63 @@ func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
 	b.mu.Unlock()
 	if time.Until(next) <= 5*time.Second {
 		t.Fatalf("refresh failed to back off: %v", time.Until(next))
+	}
+}
+
+func pollAfterRefresh(t *testing.T, b *Backend, job jobs.JobParams) (jobs.Snapshot, error) {
+	t.Helper()
+	r, err := b.lookup(jobKey{instance: job.Instance, id: job.JobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := b.requestRefresh(r); done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("scheduler refresh did not finish")
+		}
+	}
+	return b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+}
+
+func TestZeroWaitPollUsesCachedStateWhileRefreshing(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "718;alpha\n")
+	job := startJob(t, b)
+	r, err := b.lookup(jobKey{instance: job.Instance, id: job.JobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.queueRows(t, "718", "RUNNING", job.JobID, r.SubmittedAt)
+	f.write(t, "squeue", `#!/bin/sh
+while [ ! -f "$FAREXEC_SLURM_FIXTURE/release" ]; do sleep 0.01; done
+cat "$FAREXEC_SLURM_FIXTURE/squeue.out"
+`)
+	defer f.write(t, "release", "")
+	if err := os.WriteFile(f.jobPath(job, logName), []byte("started"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := b.Poll(ctx, jobs.PollParams{JobParams: job, WaitFor: "completion"})
+	if err != nil || got.Status != jobs.Queued || got.Output != "started" {
+		t.Fatalf("zero-wait poll = %+v, %v", got, err)
+	}
+	done, _ := b.refreshState(r)
+	if done == nil {
+		t.Fatal("poll did not start a background refresh")
+	}
+	f.write(t, "release", "")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler refresh did not finish")
+	}
+	got, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job, Cursor: got.NextCursor})
+	if err != nil || got.Status != jobs.Running || got.Output != "" {
+		t.Fatalf("poll after refresh = %+v, %v", got, err)
 	}
 }
 
@@ -295,20 +353,20 @@ func TestPreemptionAndSymlinkedLog(t *testing.T) {
 	}
 	f.queueRows(t, "42", "PREEMPTED", job.JobID, r.SubmittedAt)
 	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
-	p, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	p, err := pollAfterRefresh(t, b, job)
 	if err != nil || jobs.Terminal(p.Status) || p.PollError == "" || p.OutputEOF {
 		t.Fatalf("preemption still visible in the controller: %+v, %v", p, err)
 	}
 	markDue(b, job)
 	f.accountingRows(t, "42", "REQUEUE_HOLD", "0:0", job.JobID, r.SubmittedAt.Add(time.Second))
-	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	p, err = pollAfterRefresh(t, b, job)
 	if err != nil || p.Status != jobs.Queued || p.PollError != "" {
 		t.Fatalf("accounting requeue: %+v, %v", p, err)
 	}
 	markDue(b, job)
 	f.write(t, "squeue.out", "")
 	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
-	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	p, err = pollAfterRefresh(t, b, job)
 	if err != nil || p.Status != jobs.Queued || p.PollError == "" {
 		t.Fatalf("an older allocation finalized a requeued job: %+v, %v", p, err)
 	}
@@ -321,7 +379,7 @@ func TestPreemptionAndSymlinkedLog(t *testing.T) {
 	if err := os.Symlink(filepath.Join(f.dir, "outside"), log); err != nil {
 		t.Fatal(err)
 	}
-	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	p, err = pollAfterRefresh(t, b, job)
 	if err != nil || p.Output != "" || p.OutputEOF || !strings.Contains(p.PollError, "cannot read Slurm job output") {
 		t.Fatalf("symlinked log was accepted: %+v, %v", p, err)
 	}

@@ -200,7 +200,7 @@ func (b *Backend) Poll(ctx context.Context, p jobs.PollParams) (jobs.Snapshot, e
 			return jobs.Snapshot{}, err
 		}
 		done, pollError := b.requestRefresh(r)
-		if jobs.Terminal(r.Status) || wait.Err() != nil {
+		if p.WaitMS == 0 || jobs.Terminal(r.Status) || wait.Err() != nil {
 			return b.pollSnapshot(r, offset, pollError)
 		}
 		if r.Status != "" && p.WaitFor != "completion" {
@@ -208,20 +208,9 @@ func (b *Backend) Poll(ctx context.Context, p jobs.PollParams) (jobs.Snapshot, e
 			if err != nil || snapshot.Output != "" || (done == nil && snapshot.PollError != "") {
 				return snapshot, err
 			}
-			if done == nil && p.WaitMS == 0 {
-				return snapshot, nil
-			}
 		}
-		if done == nil && (p.WaitMS == 0 || r.Status == "" || pollError != "") {
+		if done == nil && (r.Status == "" || pollError != "") {
 			return b.pollSnapshot(r, offset, pollError)
-		}
-		if p.WaitMS == 0 {
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return jobs.Snapshot{}, ctx.Err()
-			}
-			continue
 		}
 		timer := time.NewTimer(500 * time.Millisecond)
 		select {
