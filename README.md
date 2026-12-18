@@ -1,10 +1,10 @@
 # FarExec
 
-FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 12 个工具，可发现远端、管理持久实例、运行 local 作业并读写实例内的文本文件。[设计文档](DESIGN.md)中的 Slurm 后端和跨环境传输尚未实现。
+FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。[设计文档](DESIGN.md)中的 Slurm 后端尚未实现。
 
 ## 构建与测试
 
-需要 Go 1.25 或更新版本。本地执行后端使用 Linux、支持 `--bind-fd` 的 Bubblewrap（`bwrap`）和 Bash。主机须允许创建所需的命名空间。在仓库根目录执行以下命令。
+需要 Go 1.25 或更新版本。本地执行后端使用 Linux、支持 `--bind-fd` 的 Bubblewrap（`bwrap`）和 Bash。文件传输还需要 GNU tar。主机须允许创建所需的命名空间。在仓库根目录执行以下命令。
 
 ```sh
 go test ./...
@@ -93,7 +93,7 @@ type = "local"
 
 `yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。轮询至作业进入终态且 `output_eof` 为真。local 作业和日志只在原 RPC 连接上可查。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
 
-当前 `remote_jobs` 要求指定远端或实例 URI。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。需要完整日志时请在工作区中保存副本。
+查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。需要完整日志时请在工作区中保存副本。
 
 作业结束后可以在 Executor 所在主机上直接查看持久文件。此命令继承标准流并返回程序退出码，不创建作业记录。
 
@@ -118,4 +118,40 @@ type = "local"
 
 写入和编辑仅支持持久工作区。相同实例上的 FarExec 文件写操作串行执行，直接运行的命令及其他外部写入者不参与这把锁。如果写入结果未知，先用 `remote_read` 核对内容与版本，避免重复执行。
 
-最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中拒绝归档。归档后仍可用 `remote_read` 读取，但不能再提交命令、写入或编辑。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
+## 传输目录与二进制文件
+
+在同一远端创建第二个实例 `copy`，然后调用 `remote_transfer`。以下示例从 `demo` 中复制之前创建的目录和文件。跨远端时只需把目标换成另一台已配置远端的实例 URI。
+
+```json
+{
+  "source_base": "remote://demo@dev/workspace",
+  "target_base": "remote://copy@dev/workspace/import",
+  "files": ["src", "result.txt"],
+  "yield_time_ms": 0
+}
+```
+
+成功后目标实例内应有 `/workspace/import/src/settings.txt` 和 `/workspace/import/result.txt`。要只复制源目录的内容，使用 `["."]`。`files` 是字面相对路径列表，不展开通配符，也不做 URI 解码。默认遇到同名文件会失败；设置 `overwrite: true` 可替换冲突文件，保留无关文件。
+
+| MCP 调用 | 行为 |
+|---|---|
+| `remote_jobs()` | 列出当前 Gateway 的传输任务 |
+| `remote_poll(job="<transfer URI>", wait_for="completion", yield_time_ms=5000)` | 最多等待 5 秒，返回状态和累计 tar 字节数 |
+| `remote_cancel(job="<transfer URI>")` | 请求终止中转，随后轮询确认终态 |
+
+使用返回的 `transfer://` 引用在同一 Gateway 内查询。只有 `succeeded` 表示传输成功。`bytes_transferred` 包括归档头和填充。失败、取消或 Gateway 退出后，目标可能已有部分文件，重试前请先核对。当前没有目录回滚、断点续传或跨 Gateway 恢复。
+
+### 启用本地上传和下载
+
+`file://` 默认关闭。在 Gateway 的 `config.toml` 中显式列出允许读写的本地绝对目录，然后重启 Gateway。建议使用专用的交换目录。
+
+```toml
+[transfer]
+local_roots = ["/absolute/path/to/exchange"]
+```
+
+上传时把 `source_base` 设为 `file:///absolute/path/to/exchange`，下载时把 `target_base` 设为该目录或其子目录。至少一端须为实例。使用本地端点时 Gateway 所在主机也需要 Linux、bwrap 和 GNU tar。`local_roots` 及其父目录不能包含符号链接；本地端点仅支持传输普通文件和目录，拒绝符号链接、源端硬链接和特殊文件。
+
+### 归档
+
+最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中的命令或写入会阻止归档。归档后仍可读取和导出，不能再提交命令、写入、编辑或导入。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
