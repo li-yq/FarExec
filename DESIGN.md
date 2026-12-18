@@ -233,7 +233,7 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 | `remote_read` | `path, offset?, limit?` | `fs.read` |
 | `remote_write` | `path, content, expected_version?` | `fs.write` |
 | `remote_edit` | `path, edits, expected_version?, dry_run?` | `fs.edit` |
-| `remote_exec` | `target, command, workdir?, executor?, options?, yield_time_ms?, timeout_ms?` | `exec.start`，按预算继续 `exec.poll` |
+| `remote_exec` | `target, command, workdir?, executor?, options?, yield_time_ms?, wait_for?, timeout_ms?` | `exec.start`，按预算继续 `exec.poll` |
 | `remote_poll` | `job, cursor?, yield_time_ms?, wait_for?` | 按 URI 调用 `exec.poll` 或查询 Gateway 传输 |
 | `remote_jobs` | `target?, status?, limit?, cursor?` | `exec.list` 或 Gateway 传输列表 |
 | `remote_cancel` | `job` | 按 URI 调用 `exec.cancel` 或停止 Gateway 传输 |
@@ -310,7 +310,7 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 
 **建议** `yield_time_ms=0` 表示取得提交或传输启动回执后立即返回。负值报错，超过上限则按上限等待。提交本身仍需时间。Gateway 以剩余等待预算决定每一轮 `poll` 的长度，单次 RPC 超时应留出网络和处理余量。Gateway 的工具等待上限应与各 harness 的 MCP 超时相适配，拆分内层等待无法延长外层调用期限。
 
-- `wait_for="output"` 在有新输出、传输字节数增加或进入终态时返回。`wait_for="completion"` 可忽略中间日志，等到终态或预算耗尽。两者均应返回可继续查询的结果。
+- `wait_for="output"` 在有新输出、传输字节数增加或进入终态时返回。`wait_for="completion"` 可忽略中间日志，等到终态或预算耗尽。两者均应返回可继续查询的结果。`remote_exec` 与 `remote_poll` 均支持此参数，默认等待输出。local 作业首批输出未满一页时，在剩余预算内最多多等 40 ms，以便同时返回短任务的终态。
 - 取消工具等待仅停止后续轮询，允许在途请求自行到期。主动终止任务使用 `remote_cancel`。收到取消请求和已确认任务终止应可区分。
 - Gateway 不在没有调用时主动唤醒 Agent。需要恢复监控时，由客户端再次调用 `remote_poll` 或 `remote_jobs`。
 - 命令日志由远端管理，首版将 stdout、stderr 汇入同一输出流。对工具调用方，`cursor` 是不透明的续读位置。只推进到已交付内容的末尾，截断时返回继续读取的标记。作业已结束和日志已读完是两个独立条件。只有日志来源已关闭且全部内容已交付时才返回 `output_eof=true`。等待完成期间跳过的内容不得推进调用方的游标。
@@ -432,7 +432,7 @@ Slurm JobID 可能复用。恢复状态和取消前应核对目标身份，不�
 
 **参考实现** 每批刷新先用 `squeue -h -t all -o "%i|%T|%k|%V|%S"` 查询当前用户的队列。对仍需记账确认的作业，用 `sacct -X -n -P` 批量查 JobID、状态、退出码、Comment 和时间。未知 ID 的恢复使用覆盖提交时刻的记账时间范围，再匹配 Comment。解析时区分无匹配记录与命令失败。
 
-**参考实现** 已有可信状态时，`remote_poll` 随日志返回上次确认的状态及 `poll_error`。没有可信状态时，轮询返回查询错误。`remote_jobs` 仍会列出未确认收到回执的作业引用，此时摘要包含 `poll_error`，待确认后再提供 `status`。
+**参考实现** 零等待轮询在后台发起刷新，并立即返回当前快照或状态未确认错误。已有可信状态时，`remote_poll` 随日志返回上次确认的状态及 `poll_error`。没有可信状态时，轮询返回查询错误。`remote_jobs` 仍会列出未确认收到回执的作业引用，此时摘要包含 `poll_error`，待确认后再提供 `status`。
 
 **建议初值** 活跃作业每 5 秒最多刷新一次，单次调度器查询上限 5 秒，连续失败时从 5 秒开始指数退避至 60 秒。等待新输出时可每 500 毫秒检查一次文件。实际等待还受本次 RPC 剩余预算约束。这些数值待集群验证。
 

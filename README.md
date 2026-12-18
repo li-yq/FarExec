@@ -114,7 +114,7 @@ type = "local"
 | `remote_poll` | `{"job":"<job>","cursor":"<cursor>","wait_for":"completion","yield_time_ms":5000}` |
 | `remote_cancel` | `{"job":"<job>"}`（仅在希望中止任务时调用） |
 
-`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。轮询至作业进入终态且 `output_eof` 为真。local 作业和日志只在原 RPC 连接上可查。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
+`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `remote_exec` 和 `remote_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。local 作业和日志只在原 RPC 连接上可查。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
 
 查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。需要完整日志时请在工作区中保存副本。
 

@@ -32,7 +32,8 @@ type execInput struct {
 	Workdir     *string      `json:"workdir,omitempty"`
 	Executor    *string      `json:"executor,omitempty"`
 	Options     *execOptions `json:"options,omitempty"`
-	YieldTimeMS *int64       `json:"yield_time_ms,omitempty" jsonschema:"Time to wait for output in milliseconds. Zero returns the submission receipt."`
+	YieldTimeMS *int64       `json:"yield_time_ms,omitempty" jsonschema:"Time to wait in milliseconds. Zero returns the submission receipt."`
+	WaitFor     *string      `json:"wait_for,omitempty" jsonschema:"Wait for output (the default) or completion."`
 	TimeoutMS   *int64       `json:"timeout_ms,omitempty" jsonschema:"Job runtime limit in milliseconds."`
 }
 
@@ -191,12 +192,28 @@ func (d *discovery) yieldDuration(ms *int64) (time.Duration, error) {
 	return time.Duration(min(*ms, d.maxYield.Milliseconds())) * time.Millisecond, nil
 }
 
+func parseWaitFor(waitFor *string) (string, error) {
+	if waitFor == nil {
+		return "output", nil
+	}
+	switch *waitFor {
+	case "output", "completion":
+		return *waitFor, nil
+	default:
+		return "", errors.New("wait_for must be output or completion")
+	}
+}
+
 func (d *discovery) exec(ctx context.Context, _ *mcp.CallToolRequest, input execInput) (*mcp.CallToolResult, jobSnapshot, error) {
 	u, err := parseInstanceTarget(input.Target)
 	if err != nil {
 		return nil, jobSnapshot{}, err
 	}
 	yield, err := d.yieldDuration(input.YieldTimeMS)
+	if err != nil {
+		return nil, jobSnapshot{}, err
+	}
+	waitFor, err := parseWaitFor(input.WaitFor)
 	if err != nil {
 		return nil, jobSnapshot{}, err
 	}
@@ -216,13 +233,21 @@ func (d *discovery) exec(ctx context.Context, _ *mcp.CallToolRequest, input exec
 	if err := result.setJob(u.Remote, jobParams{Instance: u.Instance}); err != nil {
 		return nil, jobSnapshot{}, err
 	}
-	if time.Until(deadline) <= 0 || result.Output != "" || result.OutputEOF || result.Truncated || result.PollError != "" {
+	hasOutput := result.Output != "" || result.OutputEOF || result.Truncated
+	if time.Until(deadline) <= 0 || result.PollError != "" ||
+		hasOutput && (waitFor == "output" || jobs.Terminal(result.Status)) {
 		return nil, result, nil
 	}
+	var cursor *string
+	if waitFor == "output" {
+		cursor = &result.NextCursor
+	}
+	// Completion polling reads from the beginning, including any output
+	// in the submission receipt.
 	polled, err := d.pollUntil(ctx, deadline, u.Remote, pollParams{
 		jobParams: jobParams{Instance: u.Instance, Executor: result.Executor, JobID: result.JobID},
-		Cursor:    &result.NextCursor,
-		WaitFor:   "output",
+		Cursor:    cursor,
+		WaitFor:   waitFor,
 	}, result)
 	return nil, polled, err
 }
@@ -232,12 +257,9 @@ func (d *discovery) poll(ctx context.Context, _ *mcp.CallToolRequest, input poll
 	if err != nil {
 		return nil, nil, err
 	}
-	waitFor := "output"
-	if input.WaitFor != nil {
-		waitFor = *input.WaitFor
-	}
-	if waitFor != "output" && waitFor != "completion" {
-		return nil, nil, errors.New("wait_for must be output or completion")
+	waitFor, err := parseWaitFor(input.WaitFor)
+	if err != nil {
+		return nil, nil, err
 	}
 	if strings.HasPrefix(input.Job, "transfer://") {
 		if input.Cursor != nil && *input.Cursor != "" {

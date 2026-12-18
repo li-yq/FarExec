@@ -411,6 +411,49 @@ func TestJobListRejectsInvalidStatus(t *testing.T) {
 	}
 }
 
+func TestExecWaitForCompletion(t *testing.T) {
+	var starts, polls atomic.Int32
+	session := connectTools(t, &discovery{
+		remotes: map[string]remoteConfig{"alpha": {}}, timeout: time.Second,
+		pollWait: 100 * time.Millisecond, defaultYield: time.Second, maxYield: time.Second,
+	}, map[string]testHandler{
+		"alpha": func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			r := jobSnapshot{Instance: "prep", JobID: "j-123", Status: "running", Output: "first", NextCursor: "5"}
+			switch method {
+			case "exec.start":
+				starts.Add(1)
+				return r, nil
+			case "exec.poll":
+				var p pollParams
+				if err := json.Unmarshal(params, &p); err != nil {
+					return nil, err
+				}
+				if p.WaitFor != "completion" || p.Cursor != nil || p.WaitMS <= 0 {
+					t.Errorf("unexpected poll params: %s", params)
+				}
+				if polls.Add(1) == 2 {
+					r.Status, r.Output, r.NextCursor, r.OutputEOF = "exited", "firstlast", "9", true
+				}
+				return r, nil
+			default:
+				return nil, rpc.ErrMethodNotFound
+			}
+		},
+	})
+	args := map[string]any{"target": "remote://prep@alpha", "command": ":", "wait_for": "invalid"}
+	assertToolError(t, session, "remote_exec", args, "wait_for")
+	args["wait_for"], args["yield_time_ms"] = "completion", 0
+	got := toolResult[jobSnapshot](t, session, "remote_exec", args)
+	if got.Status != "running" || starts.Load() != 1 || polls.Load() != 0 {
+		t.Fatalf("zero-yield exec = %+v, starts = %d, polls = %d", got, starts.Load(), polls.Load())
+	}
+	delete(args, "yield_time_ms")
+	got = toolResult[jobSnapshot](t, session, "remote_exec", args)
+	if got.Status != "exited" || got.Output != "firstlast" || !got.OutputEOF || polls.Load() != 2 {
+		t.Fatalf("completion exec = %+v, polls = %d", got, polls.Load())
+	}
+}
+
 func TestExecKeepsReceiptWhenPollingFails(t *testing.T) {
 	session := connectTools(t, &discovery{
 		remotes: map[string]remoteConfig{"alpha": {}}, timeout: time.Second,
