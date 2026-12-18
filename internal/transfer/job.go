@@ -175,13 +175,18 @@ func reap(cmd *exec.Cmd, observedErr error) string {
 	if stopErr != nil {
 		return "cannot stop transfer endpoint process group"
 	}
-	if err == nil {
+	// ErrWaitDelay follows a successful exit when the diagnostic pipe
+	// remains open. The archive relay tracks its own copy errors.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return ""
 	}
-	if code := cmd.ProcessState.ExitCode(); code >= 0 {
+	if code := cmd.ProcessState.ExitCode(); code > 0 {
 		return fmt.Sprintf("transfer endpoint exited with status %d", code)
 	}
-	return "transfer endpoint terminated by a signal"
+	if cmd.ProcessState.ExitCode() < 0 {
+		return "transfer endpoint terminated by a signal"
+	}
+	return "cannot read transfer endpoint diagnostics"
 }
 
 type countingWriter struct {

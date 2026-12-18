@@ -150,6 +150,28 @@ func TestTransferStreamProgressAndContext(t *testing.T) {
 	}
 }
 
+func TestTransferSucceedsWhenDescendantHoldsStderr(t *testing.T) {
+	setsid, err := exec.LookPath("setsid")
+	if err != nil {
+		t.Skip("setsid is required to keep stderr open outside the endpoint process group")
+	}
+	m := New()
+	defer m.Close()
+	marker := filepath.Join(t.TempDir(), "ready")
+	// The detached child inherits stderr. Wait for its marker before exiting
+	// the pull endpoint so cleanup of the endpoint group cannot kill it.
+	pull := shCmd(`
+"$1" /bin/sh -c 'touch "$1"; exec sleep 3' detached "$2" </dev/null >/dev/null &
+while [ ! -e "$2" ]; do sleep 0.01; done
+printf payload
+`, setsid, marker)
+	push := shCmd(`test "$(cat)" = payload`)
+	got, err := m.Start(t.Context(), pull, push, 5*time.Second)
+	if err != nil || got.Status != succeeded || got.BytesTransferred != 7 || got.Partial {
+		t.Fatalf("transfer = %+v, %v", got, err)
+	}
+}
+
 func TestTransferFailuresAndHeavyStderr(t *testing.T) {
 	m := New()
 	defer m.Close()
