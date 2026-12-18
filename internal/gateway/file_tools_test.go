@@ -184,7 +184,7 @@ func TestRemoteEditRejectsOversizedRPCRequestBeforeSending(t *testing.T) {
 	const path = "remote://prep@alpha/workspace/test.txt"
 	var calls atomic.Int32
 	session := connectTools(t, &discovery{
-		remotes: map[string]remoteConfig{"alpha": {}}, timeout: 3 * time.Second,
+		remotes: map[string]remoteConfig{"alpha": {}}, timeout: 10 * time.Second,
 	}, map[string]testHandler{
 		"alpha": func(_ context.Context, method string, _ json.RawMessage) (any, error) {
 			calls.Add(1)

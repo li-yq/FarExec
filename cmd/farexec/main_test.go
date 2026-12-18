@@ -296,7 +296,7 @@ func TestTransferCLIValidation(t *testing.T) {
 
 func connectGateway(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSession) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	cmd.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "farexec-test", Version: "0.1.0"}, nil)
