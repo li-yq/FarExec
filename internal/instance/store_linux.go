@@ -313,19 +313,23 @@ func (s *Store) listInstances() ([]record, error) {
 		return nil, err
 	}
 	defer root.Close()
-	entries, err := root.ReadDir(-1)
+	// Some filesystems omit directory entry types. Enumerate names and open
+	// relative to the descriptor, whose os.File name is only a label.
+	names, err := root.Readdirnames(-1)
 	if err != nil {
 		return nil, errors.New("cannot list instances")
 	}
 	records := []record{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || !validName(name) {
+	for _, name := range names {
+		if !validName(name) {
 			continue
 		}
-		dir, err := openInstance(root, name)
+		dir, err := openAt(root, name, unix.O_RDONLY|unix.O_DIRECTORY)
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) {
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, errors.New("cannot open instance directory")
 		}
 		m, err := readMetadata(dir)
 		_ = dir.Close()

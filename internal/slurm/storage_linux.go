@@ -306,17 +306,21 @@ func (b *Backend) instanceRecords(instance string) ([]record, error) {
 		return nil, err
 	}
 	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
+	// Use the descriptor for type checks even when dirents have no type.
+	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return nil, errStorage
 	}
 	var records []record
-	for _, entry := range entries {
-		if !entry.IsDir() || !validSegment.MatchString(entry.Name()) {
+	for _, name := range names {
+		if !validSegment.MatchString(name) {
 			continue
 		}
-		key := jobKey{instance: instance, id: entry.Name()}
+		key := jobKey{instance: instance, id: name}
 		jobDir, err := openDir(dir, key.id, false)
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) {
+			continue
+		}
 		if err != nil {
 			return nil, errStorage
 		}
