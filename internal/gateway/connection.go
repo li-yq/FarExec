@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"sync"
 	"time"
 
+	"farexec/internal/diagnostics"
 	"farexec/internal/rpc"
 	"farexec/internal/transport"
 )
@@ -17,12 +19,17 @@ const shutdownGrace = 500 * time.Millisecond
 
 type connections struct {
 	mu      sync.Mutex
-	clients map[string]*rpc.Client
+	clients map[string]*remoteConnection
 	stop    chan struct{}
 	wg      sync.WaitGroup
 }
 
-func (c *connections) get(ctx context.Context, alias string, remote remoteConfig) (*rpc.Client, error) {
+type remoteConnection struct {
+	*rpc.Client
+	stderr diagnostics.Stderr
+}
+
+func (c *connections) get(ctx context.Context, alias string, remote remoteConfig) (*remoteConnection, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
@@ -51,8 +58,11 @@ func (c *connections) get(ctx context.Context, alias string, remote remoteConfig
 		return nil, err
 	}
 	defer childOut.Close()
+	client := &remoteConnection{}
 	cmd.Stdout = childOut
-	// os/exec sends nil Stderr to the null device, so diagnostics cannot block or leak.
+	cmd.Stderr = &client.stderr
+	// Bound the delay if a descendant keeps the stderr pipe open after exit.
+	cmd.WaitDelay = shutdownGrace
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stdout.Close()
@@ -63,9 +73,9 @@ func (c *connections) get(ctx context.Context, alias string, remote remoteConfig
 		stdout.Close()
 		return nil, err
 	}
-	client := rpc.NewClient(stdout, stdin)
+	client.Client = rpc.NewClient(stdout, stdin)
 	c.clients[alias] = client
-	c.wg.Go(func() { reap(cmd, stdin, stdout, client.Done(), c.stop) })
+	c.wg.Go(func() { reap(cmd, stdin, stdout, client, c.stop, alias) })
 	return client, nil
 }
 
@@ -76,10 +86,12 @@ func (c *connections) close() {
 	c.wg.Wait()
 }
 
-func reap(cmd *exec.Cmd, stdin, stdout io.Closer, clientDone, stop <-chan struct{}) {
+func reap(cmd *exec.Cmd, stdin, stdout io.Closer, client *remoteConnection, stop <-chan struct{}, alias string) {
+	clientDone := client.Done()
 	exited := make(chan struct{})
+	var waitErr error
 	go func() {
-		_ = cmd.Wait()
+		waitErr = cmd.Wait()
 		close(exited)
 	}()
 	select {
@@ -102,4 +114,27 @@ func reap(cmd *exec.Cmd, stdin, stdout io.Closer, clientDone, stop <-chan struct
 	}
 	_ = stdout.Close()
 	<-clientDone
+	stderr := client.stderr.Take()
+	stopping := false
+	select {
+	case <-stop:
+		stopping = true
+	default:
+	}
+	if stderr != "" || (waitErr != nil && !stopping) {
+		slog.Warn("remote RPC process ended", "component", "gateway", "remote", alias, "error", waitErr, "stderr", stderr)
+	}
+}
+
+func logRemoteRPCError(alias, method string, client *remoteConnection, err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	fields := []any{"component", "gateway", "remote", alias, "method", method, "error", err}
+	if client != nil {
+		if stderr := client.stderr.Take(); stderr != "" {
+			fields = append(fields, "stderr", stderr)
+		}
+	}
+	slog.Warn("remote RPC failed", fields...)
 }

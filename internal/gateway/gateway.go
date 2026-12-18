@@ -50,7 +50,7 @@ func Run(ctx context.Context, configPath string) error {
 		pollWait:     cfg.pollWait,
 		defaultYield: cfg.defaultYield,
 		maxYield:     cfg.maxYield,
-		conns:        connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
+		conns:        connections{clients: make(map[string]*remoteConnection), stop: make(chan struct{})},
 		transfers:    transfer.New(),
 		localRoots:   cfg.Transfer.LocalRoots,
 	}
@@ -104,6 +104,7 @@ func (d *discovery) describe(ctx context.Context, alias string, remote remoteCon
 	if err == nil {
 		err = client.Call(ctx, "describe", struct{}{}, &result)
 	}
+	logRemoteRPCError(alias, "describe", client, err)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return nil, "remote describe timed out"

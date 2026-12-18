@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os/exec"
 	"time"
 
+	"farexec/internal/diagnostics"
 	"farexec/internal/fileops"
 	"farexec/internal/instance"
 	"farexec/internal/rpc"
@@ -76,9 +78,12 @@ func run(ctx context.Context, cmd *exec.Cmd, input io.Reader, mutates bool) (jso
 		return nil, contextError(err)
 	}
 	var output limitedOutput
+	var stderr diagnostics.Stderr
 	cmd.Stdin, cmd.Stdout = input, &output
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
+		slog.Warn("cannot start sandbox file helper", "component", "executor", "error", err)
 		return nil, rpc.PublicError("cannot start sandbox file helper")
 	}
 	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
@@ -107,6 +112,7 @@ func run(ctx context.Context, cmd *exec.Cmd, input io.Reader, mutates bool) (jso
 	if mutates {
 		failure += ". The outcome of the operation is unknown"
 	}
+	slog.Warn("sandbox file helper failed", "component", "executor", "error", failure, "process_error", waitErr, "stderr", stderr.Take())
 	return nil, failure
 }
 

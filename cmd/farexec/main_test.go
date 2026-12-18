@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,6 +121,8 @@ description = "Healthy endpoint"
 	writeFile(t, filepath.Join(defaultDir, "config.toml"), config)
 	cmd := exec.Command(binary, "gateway")
 	cmd.Env = append(os.Environ(), "HOME="+dir)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	ctx, session := connectGateway(t, cmd)
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil {
@@ -178,6 +181,12 @@ description = "Healthy endpoint"
 		}
 	}
 	assertReaped(t, session, pid)
+	logs := stderr.String()
+	for _, want := range []string{"component=gateway", "method=describe", "component=executor", "cannot open executor instructions", "[earlier stderr omitted]"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("gateway stderr is missing %q", want)
+		}
+	}
 }
 
 func TestMCPDescribeTimeout(t *testing.T) {
@@ -305,7 +314,9 @@ func connectGateway(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSe
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	cmd.Stderr = os.Stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "farexec-test", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {

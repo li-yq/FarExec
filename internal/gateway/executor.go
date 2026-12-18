@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -81,7 +82,7 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		})
 		defer closeJobs()
 	}
-	return rpc.ServeWithInputDone(ctx, in, out, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	handle := func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "describe":
 			if len(params) != 0 {
@@ -113,6 +114,13 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		default:
 			return nil, rpc.ErrMethodNotFound
 		}
+	}
+	return rpc.ServeWithInputDone(ctx, in, out, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		result, err := handle(ctx, method, params)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("RPC request failed", "component", "executor", "method", method, "error", err)
+		}
+		return result, err
 	}, closeJobs)
 }
 
