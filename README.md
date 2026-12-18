@@ -9,7 +9,10 @@ FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前�
 ```sh
 go test ./...
 go build -o ./farexec ./cmd/farexec
+./farexec version
 ```
+
+`farexec version` 输出模块版本、Git 提交和构建时是否有未提交改动。没有发布版本时通常显示 `(devel)`，没有 Git 构建信息时相应字段显示 `unknown`。可在 Gateway 所在机器执行 `farexec version`，并用 `ssh -T alpha farexec version` 手动查询远端。Gateway 建立连接时不会查询版本。
 
 每次推送到 GitHub 时，**Test and build** 工作流会运行启用竞态检测的 Go 测试，并构建静态链接的 Linux x86-64 可执行文件。测试通过后可在该次运行的 **Artifacts** 中下载 `farexec-linux-amd64`。解开下载包中的 `farexec-linux-amd64.tar.gz` 可得到带执行权限的 `farexec`。
 
@@ -60,7 +63,7 @@ description = "远端测试"
 
 排查失败时可查看 Gateway 和 Executor 的 stderr。Gateway 将 RPC 连接的 stderr 实时转发到自身的 stderr，并单独记录 RPC 失败。多个远端的诊断输出可能交错。传输失败时，Gateway 记录失败的阶段及两端最近 4 KiB 的 stderr。MCP、JSON-RPC 和归档数据继续通过各自的 stdout 通道传递。
 
-在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。各子命令均支持在子命令后加 `--config PATH` 指定各自的配置。
+在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。需要配置的子命令支持在子命令后加 `--config PATH` 指定各自的配置。
 
 | MCP 调用 | 预期结果 |
 |---|---|
@@ -76,7 +79,7 @@ description = "远端测试"
 restrict,command="/absolute/path/to/farexec wrapper --config /absolute/path/to/executor.toml" ssh-ed25519 <public-key>
 ```
 
-Gateway 使用上例的 `ssh -T alpha farexec` 和 `escape = "posix"`。`wrapper` 从 `SSH_ORIGINAL_COMMAND` 读取参数，直接运行 `rpc`、`pull` 或 `push`，保留文件路径中的空格和引号。`--config` 由服务端的强制命令指定。部署时应确保受限作业无法改写二进制和配置文件。
+Gateway 使用上例的 `ssh -T alpha farexec` 和 `escape = "posix"`。`wrapper` 从 `SSH_ORIGINAL_COMMAND` 读取参数，直接运行 `rpc`、`pull` 或 `push`，保留文件路径中的空格和引号。也可以用 `farexec version` 查询版本。`--config` 由服务端的强制命令指定。部署时应确保受限作业无法改写二进制和配置文件。
 
 ## 在本机运行隔离作业
 

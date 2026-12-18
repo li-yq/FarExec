@@ -30,16 +30,16 @@ func runSSHWrapper(ctx context.Context, args []string) error {
 		return errors.New("permission denied: unexpected FarExec SSH command")
 	}
 	argv := []string{words[1]}
-	if *config != "" {
+	if *config != "" && words[1] != "version" {
 		argv = append(argv, "--config", *config)
 	}
 	return run(ctx, append(argv, words[2:]...))
 }
 
-// Only the Gateway's transport commands are accepted. Configuration options
-// come from the forced command. Pull members after -- are literal filenames.
+// Accept Gateway transport commands and manual version queries. Configuration
+// options come from the forced command. Pull members after -- are literal filenames.
 func allowedSSHCommand(command string, args []string) bool {
-	if command == "rpc" {
+	if command == "rpc" || command == "version" {
 		return len(args) == 0
 	}
 	if len(args) < 4 || args[0] != "--instance" || args[2] != "--base" {

@@ -22,6 +22,7 @@ SSH_ORIGINAL_COMMAND="$*" exec "$binary" wrapper --config "$config"
 func TestSSHWrapperGatewayArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"rpc"},
+		{"version"},
 		{"pull", "--instance", "run", "--base", "/work space/'data'", "--", "--config", "quoted '\" name\n.txt", "文件"},
 		{"push", "--instance", "run", "--base", "/work space", "--overwrite"},
 	} {
@@ -47,7 +48,7 @@ func TestSSHWrapperRejectsUnexpectedCommands(t *testing.T) {
 	for _, original := range []string{
 		"", "farexec 'rpc", "farexec rpc\n", "farexec rpc; echo test",
 		"other rpc", "farexec exec", "farexec gateway", "farexec wrapper", "farexec fs-helper",
-		"farexec rpc --config=other.toml", "farexec pull --instance run --base /work --config other.toml -- file",
+		"farexec version --config=other.toml", "farexec rpc --config=other.toml", "farexec pull --instance run --base /work --config other.toml -- file",
 		"farexec pull --instance run --base /work --", "farexec push --instance run --base /work -config=other.toml",
 	} {
 		t.Setenv("SSH_ORIGINAL_COMMAND", original)

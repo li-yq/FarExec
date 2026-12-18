@@ -25,7 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "gateway", "rpc", "exec", "pull", "push", "wrapper", "fs-helper", "tar-helper":
+		case "gateway", "rpc", "exec", "pull", "push", "wrapper", "version", "fs-helper", "tar-helper":
 			main()
 			os.Exit(0)
 		case "test-configured-executor":

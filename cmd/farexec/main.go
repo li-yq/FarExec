@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"syscall"
 
 	"farexec/internal/fileservice"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push|wrapper} [--config PATH]"
+	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push|wrapper|version} [ARGS...]"
 	execUsage = "usage: farexec exec [--config PATH] INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]"
 	pullUsage = "usage: farexec pull [--config PATH] --instance ID --base ABSOLUTE_DIR -- FILES..."
 	pushUsage = "usage: farexec push [--config PATH] --instance ID --base ABSOLUTE_DIR [--overwrite]"
@@ -51,6 +52,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	command, args := args[0], args[1:]
 	switch command {
+	case "version":
+		if len(args) != 0 {
+			return errors.New("usage: farexec version")
+		}
+		info, _ := debug.ReadBuildInfo()
+		_, err := fmt.Fprintln(os.Stdout, versionString(info))
+		return err
 	case "wrapper":
 		return runSSHWrapper(ctx, args)
 	case "gateway":
