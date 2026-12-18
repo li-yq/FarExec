@@ -27,6 +27,13 @@ func TestMain(m *testing.M) {
 		case "gateway", "rpc", "exec", "pull", "push", "fs-helper", "tar-helper":
 			main()
 			os.Exit(0)
+		case "test-configured-executor":
+			if len(os.Args) != 4 || os.Args[3] != "rpc" {
+				panic("expected config and rpc command")
+			}
+			os.Args = []string{os.Args[0], "rpc", "--config", os.Args[2]}
+			main()
+			os.Exit(0)
 		case "test-endpoint":
 			testEndpoint(os.Args[2:])
 			os.Exit(0)

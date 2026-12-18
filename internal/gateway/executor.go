@@ -15,6 +15,7 @@ import (
 	"farexec/internal/jobs"
 	"farexec/internal/local"
 	"farexec/internal/rpc"
+	"farexec/internal/slurm"
 )
 
 const maxInstructionsBytes = 64 << 10
@@ -54,6 +55,7 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		store = loaded
 		backends := make(map[string]jobs.Backend, len(execution.Executors))
 		var localBackends []*local.Backend
+		persistent := false
 		for name, config := range execution.Executors {
 			switch config.Type {
 			case "local":
@@ -61,10 +63,15 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 				backends[name] = backend
 				localBackends = append(localBackends, backend)
 			case "slurm":
-				return errors.New("slurm backend is not yet available")
+				backend, err := slurm.New(store, name, config, path)
+				if err != nil {
+					return err
+				}
+				backends[name] = backend
+				persistent = true
 			}
 		}
-		manager = jobs.NewManager(execution.Default, backends, false)
+		manager = jobs.NewManager(execution.Default, backends, persistent)
 		closeJobs = sync.OnceFunc(func() {
 			var active sync.WaitGroup
 			for _, backend := range localBackends {
