@@ -35,11 +35,11 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 	defer cancel()
 	client, err := d.conns.get(ctx, alias, remote)
 	if err != nil {
-		logRemoteRPCError(alias, method, nil, err)
+		logRemoteRPCError(alias, method, err)
 		return errors.New("could not connect to remote executor")
 	}
 	err = client.Call(ctx, method, params, result)
-	logRemoteRPCError(alias, method, client, err)
+	logRemoteRPCError(alias, method, err)
 	var public rpc.PublicError
 	switch {
 	case err == nil:

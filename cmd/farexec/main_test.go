@@ -53,7 +53,7 @@ func testEndpoint(args []string) {
 	}
 	switch mode {
 	case "executor":
-		fmt.Fprint(os.Stderr, strings.Repeat("private-stderr", 16<<10))
+		fmt.Fprintln(os.Stderr, strings.Repeat("private-stderr", 16<<10))
 		os.Args = []string{os.Args[0], "rpc", "--config", args[2]}
 		main()
 	case "polluted":
@@ -182,7 +182,7 @@ description = "Healthy endpoint"
 	}
 	assertReaped(t, session, pid)
 	logs := stderr.String()
-	for _, want := range []string{"component=gateway", "method=describe", "component=executor", "cannot open executor instructions", "[earlier stderr omitted]"} {
+	for _, want := range []string{"component=gateway", "method=describe", "component=executor", "cannot open executor instructions", strings.Repeat("private-stderr", 16<<10)} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("gateway stderr is missing %q", want)
 		}

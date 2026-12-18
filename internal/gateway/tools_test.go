@@ -22,7 +22,7 @@ func connectTools(t *testing.T, d *discovery, handlers map[string]testHandler) *
 	t.Helper()
 	d.transfers = transfer.New()
 	t.Cleanup(d.transfers.Close)
-	d.conns.clients = make(map[string]*remoteConnection)
+	d.conns.clients = make(map[string]*rpc.Client)
 	d.conns.stop = make(chan struct{})
 	for alias, handle := range handlers {
 		input, send := io.Pipe()
@@ -36,7 +36,7 @@ func connectTools(t *testing.T, d *discovery, handlers map[string]testHandler) *
 			defer input.Close()
 			_ = rpc.Serve(t.Context(), input, reply, handle)
 		}()
-		d.conns.clients[alias] = &remoteConnection{Client: rpc.NewClient(output, send)}
+		d.conns.clients[alias] = rpc.NewClient(output, send)
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "gateway-test"}, nil)
 	d.addInstanceTools(server)

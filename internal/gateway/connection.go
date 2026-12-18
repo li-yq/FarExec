@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"farexec/internal/diagnostics"
 	"farexec/internal/rpc"
 	"farexec/internal/transport"
 )
@@ -19,17 +18,12 @@ const shutdownGrace = 500 * time.Millisecond
 
 type connections struct {
 	mu      sync.Mutex
-	clients map[string]*remoteConnection
+	clients map[string]*rpc.Client
 	stop    chan struct{}
 	wg      sync.WaitGroup
 }
 
-type remoteConnection struct {
-	*rpc.Client
-	stderr diagnostics.Stderr
-}
-
-func (c *connections) get(ctx context.Context, alias string, remote remoteConfig) (*remoteConnection, error) {
+func (c *connections) get(ctx context.Context, alias string, remote remoteConfig) (*rpc.Client, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
@@ -58,11 +52,8 @@ func (c *connections) get(ctx context.Context, alias string, remote remoteConfig
 		return nil, err
 	}
 	defer childOut.Close()
-	client := &remoteConnection{}
 	cmd.Stdout = childOut
-	cmd.Stderr = &client.stderr
-	// Bound the delay if a descendant keeps the stderr pipe open after exit.
-	cmd.WaitDelay = shutdownGrace
+	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stdout.Close()
@@ -73,7 +64,7 @@ func (c *connections) get(ctx context.Context, alias string, remote remoteConfig
 		stdout.Close()
 		return nil, err
 	}
-	client.Client = rpc.NewClient(stdout, stdin)
+	client := rpc.NewClient(stdout, stdin)
 	c.clients[alias] = client
 	c.wg.Go(func() { reap(cmd, stdin, stdout, client, c.stop, alias) })
 	return client, nil
@@ -86,7 +77,7 @@ func (c *connections) close() {
 	c.wg.Wait()
 }
 
-func reap(cmd *exec.Cmd, stdin, stdout io.Closer, client *remoteConnection, stop <-chan struct{}, alias string) {
+func reap(cmd *exec.Cmd, stdin, stdout io.Closer, client *rpc.Client, stop <-chan struct{}, alias string) {
 	clientDone := client.Done()
 	exited := make(chan struct{})
 	var waitErr error
@@ -114,27 +105,20 @@ func reap(cmd *exec.Cmd, stdin, stdout io.Closer, client *remoteConnection, stop
 	}
 	_ = stdout.Close()
 	<-clientDone
-	stderr := client.stderr.Take()
 	stopping := false
 	select {
 	case <-stop:
 		stopping = true
 	default:
 	}
-	if stderr != "" || (waitErr != nil && !stopping) {
-		slog.Warn("remote RPC process ended", "component", "gateway", "remote", alias, "error", waitErr, "stderr", stderr)
+	if waitErr != nil && !stopping {
+		slog.Warn("remote RPC process ended", "component", "gateway", "remote", alias, "error", waitErr)
 	}
 }
 
-func logRemoteRPCError(alias, method string, client *remoteConnection, err error) {
+func logRemoteRPCError(alias, method string, err error) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
-	fields := []any{"component", "gateway", "remote", alias, "method", method, "error", err}
-	if client != nil {
-		if stderr := client.stderr.Take(); stderr != "" {
-			fields = append(fields, "stderr", stderr)
-		}
-	}
-	slog.Warn("remote RPC failed", fields...)
+	slog.Warn("remote RPC failed", "component", "gateway", "remote", alias, "method", method, "error", err)
 }

@@ -58,7 +58,7 @@ description = "远端测试"
 
 每个远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
-排查失败时可查看 Gateway 和 Executor 的 stderr。Gateway 记录失败的远端 RPC 和传输阶段，并保留相关子进程最近 4 KiB 的 stderr 供诊断。MCP、JSON-RPC 和归档数据继续通过各自的 stdout 通道传递。
+排查失败时可查看 Gateway 和 Executor 的 stderr。Gateway 将 RPC 连接的 stderr 实时转发到自身的 stderr，并单独记录 RPC 失败。多个远端的诊断输出可能交错。传输失败时，Gateway 记录失败的阶段及两端最近 4 KiB 的 stderr。MCP、JSON-RPC 和归档数据继续通过各自的 stdout 通道传递。
 
 在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。各子命令均支持在子命令后加 `--config PATH` 指定各自的配置。
 
