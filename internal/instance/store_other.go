@@ -25,4 +25,14 @@ func (s *Store) FileCommand(string, bool) (*exec.Cmd, func(), error) {
 	return nil, nil, errUnsupported
 }
 
+func (s *Store) PullCommand(string, string, []string) (*exec.Cmd, func(), error) {
+	return nil, nil, errUnsupported
+}
+
+func (s *Store) PushCommand(string, string, bool) (*exec.Cmd, func(), error) {
+	return nil, nil, errUnsupported
+}
+
+func RunTarHelper(string, bool) error { return errUnsupported }
+
 func IsFileHelper() bool { return false }

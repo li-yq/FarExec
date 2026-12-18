@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"farexec/internal/fileservice"
@@ -16,14 +17,19 @@ import (
 	"farexec/internal/instance"
 )
 
-const execUsage = "usage: farexec exec [--config PATH] INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]"
+const (
+	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push} [--config PATH]"
+	execUsage = "usage: farexec exec [--config PATH] INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]"
+	pullUsage = "usage: farexec pull [--config PATH] --instance ID --base ABSOLUTE_DIR -- FILES..."
+	pushUsage = "usage: farexec push [--config PATH] --instance ID --base ABSOLUTE_DIR [--overwrite]"
+)
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		var exit *exec.ExitError
-		if len(os.Args) > 1 && os.Args[1] == "exec" && errors.As(err, &exit) {
+		if len(os.Args) > 1 && (os.Args[1] == "exec" || os.Args[1] == "pull" || os.Args[1] == "push") && errors.As(err, &exit) {
 			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 				os.Exit(128 + int(status.Signal()))
 			}
@@ -38,9 +44,10 @@ func run(ctx context.Context, args []string) error {
 	var run func(context.Context, string) error
 	var configName string
 	if len(args) == 0 {
-		return errors.New("usage: farexec {gateway|rpc|exec} [--config PATH]")
+		return errors.New(mainUsage)
 	}
-	switch args[0] {
+	command, args := args[0], args[1:]
+	switch command {
 	case "gateway":
 		run, configName = gateway.Run, "config.toml"
 	case "rpc":
@@ -48,30 +55,59 @@ func run(ctx context.Context, args []string) error {
 			return gateway.ServeExecutor(ctx, config, os.Stdin, os.Stdout)
 		}
 		configName = "executor.toml"
-	case "exec":
+	case "exec", "pull", "push":
 		configName = "executor.toml"
 	case "fs-helper":
-		if len(args) != 1 {
+		if len(args) != 0 {
 			return errors.New("unexpected file helper arguments")
 		}
 		return fileservice.RunHelper(os.Stdin, os.Stdout)
+	case "tar-helper":
+		if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--overwrite") {
+			return errors.New("invalid tar helper arguments")
+		}
+		return instance.RunTarHelper(args[0], len(args) == 2)
 	default:
-		return errors.New("usage: farexec {gateway|rpc|exec} [--config PATH]")
+		return errors.New(mainUsage)
 	}
 
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	config := flags.String("config", "", "path to the configuration TOML file")
-	if args[0] == "exec" {
+	var name, base string
+	var overwrite bool
+	switch command {
+	case "exec":
 		flags.Usage = func() { fmt.Fprintln(flags.Output(), execUsage) }
+	case "pull", "push":
+		flags.StringVar(&name, "instance", "", "instance name")
+		flags.StringVar(&base, "base", "", "absolute sandbox directory")
+		if command == "pull" {
+			flags.Usage = func() { fmt.Fprintln(flags.Output(), pullUsage) }
+		} else {
+			flags.BoolVar(&overwrite, "overwrite", false, "replace existing files")
+			flags.Usage = func() { fmt.Fprintln(flags.Output(), pushUsage) }
+		}
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if args[0] != "exec" && flags.NArg() != 0 {
-		return errors.New("unexpected positional arguments")
+	switch command {
+	case "pull":
+		boundary := len(args) - flags.NArg()
+		if name == "" || base == "" || flags.NArg() == 0 || boundary == 0 || args[boundary-1] != "--" {
+			return errors.New(pullUsage)
+		}
+	case "push":
+		if name == "" || base == "" || flags.NArg() != 0 {
+			return errors.New(pushUsage)
+		}
+	case "gateway", "rpc":
+		if flags.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
 	}
 	if *config == "" {
 		home, err := os.UserHomeDir()
@@ -80,10 +116,14 @@ func run(ctx context.Context, args []string) error {
 		}
 		*config = filepath.Join(home, ".config", "farexec", configName)
 	}
-	if args[0] == "exec" {
+	switch command {
+	case "exec":
 		return runExec(ctx, *config, flags.Args())
+	case "pull", "push":
+		return runTransfer(ctx, *config, name, base, flags.Args(), command == "push", overwrite)
+	default:
+		return run(ctx, *config)
 	}
-	return run(ctx, *config)
 }
 
 func runExec(ctx context.Context, config string, args []string) error {
@@ -110,11 +150,44 @@ func runExec(ctx context.Context, config string, args []string) error {
 		return err
 	}
 	defer release()
+	return runSandbox(ctx, cmd)
+}
+
+func runTransfer(ctx context.Context, config, name, base string, files []string, push, overwrite bool) error {
+	store, err := instance.Open(config)
+	if err != nil {
+		return err
+	}
+	var cmd *exec.Cmd
+	var release func()
+	if push {
+		cmd, release, err = store.PushCommand(name, base, overwrite)
+	} else {
+		cmd, release, err = store.PullCommand(name, base, files)
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = runSandbox(ctx, cmd)
+	if errors.Is(err, syscall.E2BIG) {
+		return errors.New("file list exceeds the system argument limit; split the list or transfer a directory")
+	}
+	return err
+}
+
+func runSandbox(ctx context.Context, cmd *exec.Cmd) error {
+	// PR_SET_PDEATHSIG targets the calling OS thread; keep it pinned through Wait.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		if errors.Is(err, syscall.E2BIG) {
+			return syscall.E2BIG
+		}
 		return errors.New("cannot start bwrap")
 	}
 	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })

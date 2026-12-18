@@ -24,7 +24,7 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "gateway", "rpc", "fs-helper":
+		case "gateway", "rpc", "exec", "pull", "push", "fs-helper", "tar-helper":
 			main()
 			os.Exit(0)
 		case "test-endpoint":
@@ -125,7 +125,8 @@ description = "Healthy endpoint"
 	slices.Sort(names)
 	want := []string{
 		"remote_cancel", "remote_edit", "remote_exec", "remote_instance_archive", "remote_instance_create",
-		"remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll", "remote_read", "remote_write",
+		"remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll",
+		"remote_read", "remote_transfer", "remote_write",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("unexpected tool list: %v", names)
@@ -256,6 +257,40 @@ func TestFileHelperRejectsHostInvocation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("helper touched host path: %v", err)
+	}
+}
+
+func TestTarHelperRejectsHostInvocation(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "tar-helper", ".")
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "tar helper requires its sandbox mount") {
+		t.Fatalf("unexpected host tar-helper result: %q (%v)", out, err)
+	}
+}
+
+func TestTransferCLIValidation(t *testing.T) {
+	ctx := t.Context()
+	for _, args := range [][]string{
+		{"pull"},
+		{"pull", "--base", "/workspace", "--", "file.txt"},
+		{"pull", "--instance", "run", "--", "file.txt"},
+		{"pull", "--instance", "run", "--base", "/workspace", "file.txt"},
+		{"pull", "--instance", "run", "--base", "/workspace", "--"},
+		{"push"},
+		{"push", "--base", "/workspace"},
+		{"push", "--instance", "run"},
+		{"push", "--instance", "run", "--base", "/workspace", "unexpected"},
+		{"push", "--instance", "run", "--base", "/workspace", "--", "unexpected"},
+		{"tar-helper"},
+		{"tar-helper", ".", "--bad"},
+		{"tar-helper", ".", "--overwrite", "extra"},
+	} {
+		if err := run(ctx, args); err == nil {
+			t.Errorf("run(%q) unexpectedly succeeded", args)
+		}
 	}
 }
 
