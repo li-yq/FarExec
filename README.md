@@ -181,7 +181,7 @@ Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读�
 | `remote_poll(job="<transfer URI>", wait_for="completion", yield_time_ms=5000)` | 最多等待 5 秒，返回状态和累计 tar 字节数 |
 | `remote_cancel(job="<transfer URI>")` | 请求终止中转，随后轮询确认终态 |
 
-使用返回的 `transfer://` 引用在同一 Gateway 内查询。只有 `succeeded` 表示传输成功。`bytes_transferred` 包括归档头和填充。失败、取消或 Gateway 退出后，目标可能已有部分文件，重试前请先核对。当前没有目录回滚、断点续传或跨 Gateway 恢复。
+使用返回的 `transfer://` 引用在同一 Gateway 内查询。只有 `succeeded` 表示传输成功。`bytes_transferred` 是 Gateway 中转的 tar 字节数，包括归档头和填充。目标写满时，目标端仍可能读完归档，因此应以最终状态判断是否写入成功。失败、取消或 Gateway 退出后，目标可能已有部分文件，重试前请先核对。当前没有目录回滚、断点续传或跨 Gateway 恢复。
 
 ### 启用本地上传和下载
 
@@ -192,7 +192,7 @@ Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读�
 local_roots = ["/absolute/path/to/exchange"]
 ```
 
-上传时把 `source_base` 设为 `file:///absolute/path/to/exchange`，下载时把 `target_base` 设为该目录或其子目录。至少一端须为实例。使用本地端点时 Gateway 所在主机也需要 Linux、bwrap 和 GNU tar。`local_roots` 及其父目录不能包含符号链接；本地端点仅支持传输普通文件和目录，拒绝符号链接、源端硬链接和特殊文件。
+上传时把 `source_base` 设为 `file:///absolute/path/to/exchange`，下载时把 `target_base` 设为该目录或其子目录。至少一端须为实例。使用本地端点时，Gateway 所在主机需要 Linux、GNU tar，以及同时支持 `--bind-fd` 和 `--disable-userns` 的 bwrap。可用 `bwrap --help` 核对这两个参数。`local_roots` 及其父目录不能包含符号链接；本地端点仅支持传输普通文件和目录，拒绝符号链接、源端硬链接和特殊文件。
 
 ### 归档
 
