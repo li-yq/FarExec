@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 )
 
@@ -159,4 +162,158 @@ func explicitRejection(diagnostic string) bool {
 		}
 	}
 	return false
+}
+
+func parseSlurmTime(s string) *time.Time {
+	t, err := time.ParseInLocation(timeLayout, s, time.Local)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func readRows(data, cluster string, accounting bool) []schedulerRow {
+	if strings.EqualFold(cluster, "all") {
+		cluster = ""
+	}
+	var rows []schedulerRow
+	for line := range strings.SplitSeq(data, "\n") {
+		line = strings.TrimSpace(line)
+		if heading, ok := strings.CutPrefix(strings.ToLower(line), "cluster:"); ok {
+			if name := strings.TrimSpace(heading); validNamedCluster(name) {
+				cluster = strings.TrimSpace(line[len("cluster:"):])
+			}
+			continue
+		}
+		f := strings.Split(line, "|")
+		fields := 5
+		if accounting {
+			fields = 8
+		}
+		if len(f) != fields || !validNativeID.MatchString(strings.TrimSpace(f[0])) {
+			// Also skip array/heterogeneous allocations and individual steps.
+			continue
+		}
+		for i := range f {
+			f[i] = strings.TrimSpace(f[i])
+		}
+		row := schedulerRow{id: f[0], state: f[1], cluster: cluster}
+		if accounting {
+			row.exit, row.comment, row.cluster = f[2], f[3], f[4]
+			if !validNamedCluster(row.cluster) {
+				continue
+			}
+			row.submitted, row.started, row.finished = parseSlurmTime(f[5]), parseSlurmTime(f[6]), parseSlurmTime(f[7])
+		} else {
+			row.comment, row.submitted, row.started = f[2], parseSlurmTime(f[3]), parseSlurmTime(f[4])
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func (b *Backend) queue(ctx context.Context, cluster string) ([]schedulerRow, error) {
+	argv := []string{"squeue", "-h", "-t", "all", "--user=" + b.uid, "-o", "%i|%T|%k|%V|%S"}
+	if cluster != "" {
+		argv = append(argv, "--clusters="+cluster)
+	} else {
+		argv = append(argv, "--local")
+	}
+	out, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
+	if err != nil {
+		return nil, errQuery
+	}
+	return readRows(out, cluster, false), nil
+}
+
+func (b *Backend) accounting(ctx context.Context, cluster string, from time.Time, ids []string) ([]schedulerRow, error) {
+	argv := []string{"sacct", "-X", "-n", "-P", "--duplicates", "--user=" + b.uid,
+		"-o", "JobIDRaw,State%40,ExitCode,Comment%128,Cluster%64,Submit,Start,End",
+		"--starttime=" + from.Add(-submitSlack).Local().Format(timeLayout),
+		"--endtime=" + time.Now().Add(submitSlack).Local().Format(timeLayout)}
+	if cluster != "" {
+		argv = append(argv, "--clusters="+cluster)
+	} else {
+		argv = append(argv, "--local")
+	}
+	if len(ids) != 0 {
+		argv = append(argv, "--jobs="+strings.Join(ids, ","))
+	}
+	out, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
+	if err != nil {
+		return nil, errQuery
+	}
+	return readRows(out, cluster, true), nil
+}
+
+func matches(r record, row schedulerRow) bool {
+	if row.comment != r.Comment || (r.NativeID != "" && row.id != r.NativeID) ||
+		(r.Cluster != "" && row.cluster != r.Cluster) {
+		return false
+	}
+	if row.submitted == nil {
+		return r.NativeID != ""
+	}
+	return !row.submitted.Before(r.SubmittedAt.Add(-submitSlack)) &&
+		!row.submitted.After(time.Now().Add(submitSlack))
+}
+
+func activeStatus(state string) string {
+	switch state {
+	case "PENDING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "RESV_DEL_HOLD", "SPECIAL_EXIT":
+		return jobs.Queued
+	case "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED", "SIGNALING", "STAGE_OUT", "RESIZING":
+		return jobs.Running
+	default:
+		return ""
+	}
+}
+
+func accountingStatus(row schedulerRow) (string, *int) {
+	state, _, _ := strings.Cut(row.state, " ")
+	codeText, signalText, ok := strings.Cut(row.exit, ":")
+	code, codeErr := strconv.Atoi(codeText)
+	signal, signalErr := strconv.Atoi(signalText)
+	validExit := ok && codeErr == nil && signalErr == nil && code >= 0 && signal >= 0
+	var exit *int
+	if validExit && signal == 0 {
+		exit = &code
+	}
+	switch state {
+	case "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD":
+		return jobs.Queued, nil
+	case "COMPLETED":
+		return jobs.Exited, exit
+	case "CANCELLED":
+		return jobs.Cancelled, exit
+	case "TIMEOUT", "DEADLINE":
+		return jobs.TimedOut, exit
+	case "FAILED":
+		if validExit && signal == 0 && code != 0 {
+			return jobs.Exited, exit
+		}
+		return jobs.Failed, exit
+	case "PREEMPTED":
+		if row.finished == nil {
+			return "", nil
+		}
+		return jobs.Failed, exit
+	case "BOOT_FAIL", "NODE_FAIL", "OUT_OF_MEMORY", "REVOKED", "LAUNCH_FAILED":
+		return jobs.Failed, exit
+	default:
+		return "", nil
+	}
+}
+
+func (b *Backend) cancelNative(ctx context.Context, r record) error {
+	argv := []string{"scancel", "--ctld", "--user=" + b.uid}
+	if r.Cluster != "" {
+		argv = append(argv, "--clusters="+r.Cluster)
+	}
+	argv = append(argv, r.NativeID)
+	_, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 32<<10)
+	if err != nil {
+		return rpc.PublicError(fmt.Sprintf("Slurm cancellation was not confirmed for job %s", r.ID))
+	}
+	return nil
 }

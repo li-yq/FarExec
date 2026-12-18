@@ -1,0 +1,342 @@
+package slurm
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"farexec/internal/instance"
+	"farexec/internal/jobs"
+)
+
+type schedulerFixture struct {
+	dir, config string
+	root        string
+}
+
+func newFixture(t *testing.T) schedulerFixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := schedulerFixture{dir: dir, config: filepath.Join(dir, "executor 'config.toml"), root: filepath.Join(dir, "instances %'")}
+	config := fmt.Sprintf("[instances]\nroot = %q\n[isolation]\ntype = 'bwrap'\n[execution]\ndefault = 'cpu-batch'\n"+
+		"[executors.cpu-batch]\ntype = 'slurm'\nsbatch_command = ['sbatch', '--cpus-per-task={cpus}']\n"+
+		"[executors.cpu-batch.resources]\ncpus = { default = 1, min = 1, max = 8 }\n", f.root)
+	f.write(t, filepath.Base(f.config), config)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("FAREXEC_SLURM_FIXTURE", dir)
+	t.Setenv("SLURM_CLUSTERS", "")
+	t.Setenv("SBATCH_CLUSTERS", "")
+	for _, name := range []string{"sbatch", "squeue", "sacct", "scancel"} {
+		preflight := ""
+		if name == "sbatch" {
+			preflight = `
+test -s job.json && test -s run.sh && test -f output.log || exit 90
+test "$PWD" = "$(pwd)" && test -z "${SBATCH_ERROR+x}" || exit 91
+printf '%s\n' "${SBATCH_ACCOUNT:-}" > "$FAREXEC_SLURM_FIXTURE/account"
+`
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+printf 'called\n' >> "$FAREXEC_SLURM_FIXTURE/%[1]s.calls"
+printf '%%s\n' "$@" > "$FAREXEC_SLURM_FIXTURE/%[1]s.args"
+%[2]s
+if test -f "$FAREXEC_SLURM_FIXTURE/%[1]s.fail"; then
+  cat "$FAREXEC_SLURM_FIXTURE/%[1]s.fail" >&2
+  exit 1
+fi
+cat "$FAREXEC_SLURM_FIXTURE/%[1]s.out"
+`, name, preflight)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		f.write(t, name+".out", "")
+	}
+	store, _, err := instance.OpenWithExecution(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Handle("instance.create", json.RawMessage(`{"name":"run"}`)); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f schedulerFixture) backend(t *testing.T) *Backend {
+	t.Helper()
+	store, cfg, err := instance.OpenWithExecution(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(store, cfg.Default, cfg.Executors[cfg.Default], f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (f schedulerFixture) write(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f schedulerFixture) read(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.dir, name))
+	if name != "" && strings.HasSuffix(name, ".calls") && errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func startJob(t *testing.T, b *Backend) jobs.JobParams {
+	t.Helper()
+	receipt, err := b.Start(t.Context(), jobs.StartParams{Instance: "run", Command: "printf 'safe'"})
+	if err != nil || receipt.Status != jobs.Queued {
+		t.Fatalf("start = %+v, %v", receipt, err)
+	}
+	return jobs.JobParams{Instance: "run", Executor: b.name, JobID: receipt.JobID}
+}
+
+func (f schedulerFixture) jobPath(j jobs.JobParams, name string) string {
+	return filepath.Join(f.root, j.Instance, "jobs", j.Executor, j.JobID, name)
+}
+
+func markDue(b *Backend, j jobs.JobParams) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if entry := b.refresh[jobKey{instance: j.Instance, id: j.JobID}]; entry != nil {
+		entry.next = time.Time{}
+	}
+}
+
+func (f schedulerFixture) queueRows(t *testing.T, id, state, jobID string, submitted time.Time) {
+	t.Helper()
+	when := submitted.Local().Format(timeLayout)
+	f.write(t, "squeue.out", fmt.Sprintf("%s|%s|farexec-%s|%s|%s\n", id, state, jobID, when, when))
+}
+
+func (f schedulerFixture) accountingRows(t *testing.T, id, state, exit, jobID string, submitted time.Time) {
+	t.Helper()
+	when := submitted.Local().Format(timeLayout)
+	f.write(t, "sacct.out", fmt.Sprintf("%s|%s|%s|farexec-%s|alpha|%s|%s|%s\n", id, state, exit, jobID, when, when, when))
+}
+
+func TestSubmissionAndLogResume(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	b.executable = filepath.Join(f.dir, "probe 'binary")
+	if err := os.WriteFile(b.executable, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\"\nexit 17\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SBATCH_ACCOUNT", "preserve-account")
+	t.Setenv("SBATCH_ERROR", "/must-not-be-used")
+	f.write(t, "sbatch.out", "718;alpha\n")
+	workdir, command := "/work dir/'$foo", "printf '%s' \"$(whoami)\"\n# embedded comment"
+	submitted, err := b.Start(t.Context(), jobs.StartParams{
+		Instance: "run", Executor: b.name, Workdir: workdir, Command: command,
+		Options: map[string]json.RawMessage{"cpus": json.RawMessage("4")},
+	})
+	if err != nil || submitted.Status != jobs.Queued || submitted.NextCursor != "0" {
+		t.Fatalf("start = %+v, %v", submitted, err)
+	}
+	job := jobs.JobParams{Instance: "run", Executor: b.name, JobID: submitted.JobID}
+	log := f.jobPath(job, logName)
+	args := f.read(t, "sbatch.args")
+	for _, want := range []string{"--cpus-per-task=4", "--parsable", "--open-mode=append",
+		"--comment=farexec-" + job.JobID, "--output=" + strings.ReplaceAll(log, "%", "%%"),
+		"--error=" + strings.ReplaceAll(log, "%", "%%"), f.jobPath(job, scriptName)} {
+		if !strings.Contains(args, want+"\n") {
+			t.Fatalf("missing argument %q in %q", want, args)
+		}
+	}
+	if account := strings.TrimSpace(f.read(t, "account")); account != "preserve-account" {
+		t.Fatalf("SBATCH_ACCOUNT lost: %q", account)
+	}
+	probe := exec.Command("/bin/sh", f.jobPath(job, scriptName))
+	argv, err := probe.Output()
+	var exit *exec.ExitError
+	want := strings.Join([]string{"exec", "--config", f.config, "run", "--workdir", workdir, "--", "/bin/bash", "-c", command, ""}, "\x00")
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 || string(argv) != want {
+		t.Fatalf("script argv or exit: %q, %v", argv, err)
+	}
+
+	content := strings.Repeat("x", logPageSize-1) + "界\n"
+	if err := os.WriteFile(log, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.accountingRows(t, "718", "FAILED", "17:0", job.JobID, submitted.SubmittedAt)
+	reconnected := f.backend(t)
+	if _, err := reconnected.List(t.Context(), "run"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || first.Status != jobs.Exited || first.ExitCode == nil || *first.ExitCode != 17 ||
+		len(first.Output) != logPageSize-1 || !first.Truncated || first.OutputEOF {
+		t.Fatalf("first log page: status %s, exit %v, bytes %d, cursor %q, truncated %t, EOF %t, err %v",
+			first.Status, first.ExitCode, len(first.Output), first.NextCursor, first.Truncated, first.OutputEOF, err)
+	}
+	last, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job, Cursor: first.NextCursor})
+	if err != nil || last.Output != "界\n" || !last.OutputEOF || last.Truncated {
+		t.Fatalf("last log page = %+v, %v", last, err)
+	}
+	if f.read(t, "squeue.calls") != "called\n" || f.read(t, "sacct.calls") != "called\n" {
+		t.Fatal("terminal log reads queried the scheduler again")
+	}
+	if err := os.Truncate(log, 0); err != nil {
+		t.Fatal(err)
+	}
+	shrunk, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job, Cursor: last.NextCursor})
+	if err != nil || shrunk.OutputEOF || shrunk.NextCursor != last.NextCursor || shrunk.PollError == "" {
+		t.Fatalf("truncated file reset the cursor: %+v, %v", shrunk, err)
+	}
+}
+
+func TestLostReceiptRecoveryBatchesAndVerifiesCancellation(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "lost receipt\n")
+	for range 2 {
+		if _, err := b.Start(t.Context(), jobs.StartParams{Instance: "run", Command: "true"}); err == nil {
+			t.Fatal("submission without a receipt succeeded")
+		}
+	}
+	intents, err := b.List(t.Context(), "run")
+	if err != nil || len(intents) != 2 || intents[0].Status != "" || intents[0].PollError == "" {
+		t.Fatalf("unconfirmed intents = %+v, %v", intents, err)
+	}
+	if f.read(t, "squeue.calls") != "called\n" || f.read(t, "sacct.calls") != "called\n" {
+		t.Fatal("the two unresolved jobs should use one queue and one accounting call")
+	}
+	r := intents[0]
+	job := jobs.JobParams{Instance: r.Instance, Executor: r.Executor, JobID: r.JobID}
+	markDue(b, job)
+	f.queueRows(t, "817", "PENDING", job.JobID, r.SubmittedAt)
+	f.write(t, "sacct.fail", "accounting temporarily unavailable")
+	poll, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || poll.Status != jobs.Queued || poll.OutputEOF || f.read(t, "sacct.calls") != "called\n" {
+		t.Fatalf("active queue recovery = %+v, %v", poll, err)
+	}
+	f.queueRows(t, "817", "RUNNING", "different-job", r.SubmittedAt)
+	ack, err := b.Cancel(t.Context(), job)
+	if err == nil || ack.CancelRequested || f.read(t, "scancel.calls") != "" {
+		t.Fatalf("a reused Slurm ID was accepted for cancellation: %+v, %v", ack, err)
+	}
+	f.queueRows(t, "817", "PENDING", job.JobID, r.SubmittedAt)
+	for range 2 {
+		ack, err := b.Cancel(t.Context(), job)
+		if err != nil || !ack.CancelRequested || ack.Status != jobs.Queued {
+			t.Fatalf("cancel = %+v, %v", ack, err)
+		}
+	}
+	if f.read(t, "scancel.calls") != "called\n" || f.read(t, "sbatch.calls") != "called\ncalled\n" {
+		t.Fatal("a submission or cancellation was replayed")
+	}
+	if args := f.read(t, "scancel.args"); !strings.HasSuffix(args, "817\n") {
+		t.Fatalf("scancel args = %q", args)
+	}
+}
+
+func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	t.Setenv("SLURM_CLUSTERS", "alpha,beta")
+	if _, err := b.Start(t.Context(), jobs.StartParams{Instance: "run", Command: "true"}); err == nil {
+		t.Fatal("submission without a receipt succeeded")
+	}
+	records, err := b.records("run")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("intent records = %+v, %v", records, err)
+	}
+	r := records[0]
+	f.queueRows(t, "919", "RUNNING", r.ID, r.SubmittedAt)
+	job := jobs.JobParams{Instance: r.Instance, Executor: r.Executor, JobID: r.ID}
+	for range 2 {
+		if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job}); err != errIdentity {
+			t.Fatalf("ambiguous cluster match: %v", err)
+		}
+	}
+	if f.read(t, "squeue.calls") != "called\ncalled\n" || f.read(t, "sacct.calls") != "called\ncalled\n" {
+		t.Fatal("ambiguous recovery did not check both clusters once")
+	}
+	if cached, err := b.lookup(r.key()); err != nil || cached.NativeID != "" {
+		t.Fatalf("ambiguous identity persisted: %+v, %v", cached, err)
+	}
+	markDue(b, job)
+	f.write(t, "squeue.fail", "controller connection timed out")
+	if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job}); err != errQuery {
+		t.Fatalf("controller failure = %v", err)
+	}
+	b.mu.Lock()
+	next := b.refresh[r.key()].next
+	b.mu.Unlock()
+	if time.Until(next) <= 5*time.Second {
+		t.Fatalf("refresh failed to back off: %v", time.Until(next))
+	}
+}
+
+func TestPreemptionAndSymlinkedLog(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "42;alpha\n")
+	job := startJob(t, b)
+	r, err := b.lookup(jobKey{instance: job.Instance, id: job.JobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.queueRows(t, "42", "PREEMPTED", job.JobID, r.SubmittedAt)
+	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
+	p, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || jobs.Terminal(p.Status) || p.PollError == "" || p.OutputEOF {
+		t.Fatalf("preemption still visible in the controller: %+v, %v", p, err)
+	}
+	markDue(b, job)
+	f.accountingRows(t, "42", "REQUEUE_HOLD", "0:0", job.JobID, r.SubmittedAt.Add(time.Second))
+	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || p.Status != jobs.Queued || p.PollError != "" {
+		t.Fatalf("accounting requeue: %+v, %v", p, err)
+	}
+	markDue(b, job)
+	f.write(t, "squeue.out", "")
+	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
+	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || p.Status != jobs.Queued || p.PollError == "" {
+		t.Fatalf("an older allocation finalized a requeued job: %+v, %v", p, err)
+	}
+
+	f.write(t, "outside", "sensitive data")
+	log := f.jobPath(job, logName)
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.dir, "outside"), log); err != nil {
+		t.Fatal(err)
+	}
+	p, err = b.Poll(t.Context(), jobs.PollParams{JobParams: job})
+	if err != nil || p.Output != "" || p.OutputEOF || !strings.Contains(p.PollError, "cannot read Slurm job output") {
+		t.Fatalf("symlinked log was accepted: %+v, %v", p, err)
+	}
+}
+
+func TestExplicitRejectionStaysOutOfList(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.fail", "sbatch: error: Batch job submission failed: Invalid account")
+	if _, err := b.Start(t.Context(), jobs.StartParams{Instance: "run", Command: "true"}); err == nil ||
+		err.Error() != "Slurm submission rejected" {
+		t.Fatalf("explicit rejection: %v", err)
+	}
+	list, err := b.List(t.Context(), "run")
+	if err != nil || len(list) != 0 || f.read(t, "squeue.calls") != "" {
+		t.Fatalf("list included a rejected submission: %+v, %v", list, err)
+	}
+}

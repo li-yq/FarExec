@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -30,7 +31,14 @@ type Backend struct {
 	store                             *instance.Store
 	cfg                               instance.ExecutorConfig
 	name, executable, configPath, uid string
+
+	mu      sync.Mutex
+	refresh map[jobKey]*refreshEntry
+	pending []record
+	worker  bool
 }
+
+var _ jobs.Backend = (*Backend)(nil)
 
 // New configures a named Slurm backend. Scheduler commands are resolved on use.
 func New(store *instance.Store, name string, cfg instance.ExecutorConfig, configPath string) (*Backend, error) {
@@ -51,7 +59,7 @@ func New(store *instance.Store, name string, cfg instance.ExecutorConfig, config
 	}
 	return &Backend{
 		store: store, cfg: cfg, name: name, executable: executable, configPath: configPath,
-		uid: strconv.Itoa(os.Geteuid()),
+		uid: strconv.Itoa(os.Geteuid()), refresh: make(map[jobKey]*refreshEntry),
 	}, nil
 }
 
@@ -159,6 +167,194 @@ func (r record) snapshot(pollError string) jobs.Snapshot {
 		SubmittedAt: r.SubmittedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		NextCursor: "0", PollError: pollError,
 	}
+}
+
+func (b *Backend) key(p jobs.JobParams) (jobKey, error) {
+	if p.Executor != "" && p.Executor != b.name {
+		return jobKey{}, errJobUnavailable
+	}
+	return jobKey{instance: p.Instance, id: p.JobID}, nil
+}
+
+func (b *Backend) Poll(ctx context.Context, p jobs.PollParams) (jobs.Snapshot, error) {
+	if p.WaitMS < 0 || p.WaitMS > 300_000 || (p.WaitFor != "" && p.WaitFor != "output" && p.WaitFor != "completion") {
+		return jobs.Snapshot{}, rpc.PublicError("invalid Slurm polling wait")
+	}
+	offset, err := parseOffset(p.Cursor)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	key, err := b.key(p.JobParams)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	wait := ctx
+	if p.WaitMS > 0 {
+		var stop context.CancelFunc
+		wait, stop = context.WithTimeout(ctx, time.Duration(p.WaitMS)*time.Millisecond)
+		defer stop()
+	}
+	for {
+		r, err := b.lookup(key)
+		if err != nil {
+			return jobs.Snapshot{}, err
+		}
+		done, pollError := b.requestRefresh(r)
+		if jobs.Terminal(r.Status) || wait.Err() != nil {
+			return b.pollSnapshot(r, offset, pollError)
+		}
+		if r.Status != "" && p.WaitFor != "completion" {
+			snapshot, err := b.pollSnapshot(r, offset, pollError)
+			if err != nil || snapshot.Output != "" || (done == nil && snapshot.PollError != "") {
+				return snapshot, err
+			}
+			if done == nil && p.WaitMS == 0 {
+				return snapshot, nil
+			}
+		}
+		if done == nil && (p.WaitMS == 0 || r.Status == "" || pollError != "") {
+			return b.pollSnapshot(r, offset, pollError)
+		}
+		if p.WaitMS == 0 {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return jobs.Snapshot{}, ctx.Err()
+			}
+			continue
+		}
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-done:
+		case <-wait.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+func (b *Backend) pollSnapshot(r record, offset int64, pollError string) (jobs.Snapshot, error) {
+	if r.Status == "" {
+		if pollError != "" {
+			return jobs.Snapshot{}, rpc.PublicError(pollError)
+		}
+		return jobs.Snapshot{}, errUnconfirmed
+	}
+	snapshot := r.snapshot(pollError)
+	b.readLog(r.key(), offset, &snapshot)
+	return snapshot, nil
+}
+
+func (b *Backend) Cancel(ctx context.Context, p jobs.JobParams) (jobs.Snapshot, error) {
+	key, err := b.key(p)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	r, err := b.lookup(key)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	if jobs.Terminal(r.Status) {
+		return b.pollSnapshot(r, 0, "")
+	}
+	if r.NativeID == "" {
+		if done, _ := b.requestRefresh(r); done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return jobs.Snapshot{}, ctx.Err()
+			}
+		}
+	}
+	r, err = b.update(ctx, key, func(current *record) error {
+		if current.Rejected || current.NativeID == "" {
+			return errIdentity
+		}
+		if jobs.Terminal(current.Status) || current.CancelRequested {
+			return nil
+		}
+		observedAt := time.Now()
+		rows, err := b.queue(ctx, current.Cluster)
+		if err != nil {
+			return err
+		}
+		row, found, ambiguous := latestMatch(*current, rows)
+		if ambiguous || !found ||
+			(current.SlurmSubmittedAt != nil && row.submitted != nil && row.submitted.Before(*current.SlurmSubmittedAt)) {
+			return errIdentity
+		}
+		status := activeStatus(row.state)
+		if status == "" {
+			return errUnconfirmed
+		}
+		if err := b.cancelNative(ctx, *current); err != nil {
+			return err
+		}
+		current.CancelRequested = true
+		current.Status = status
+		current.ObservedAt = observedAt
+		if row.submitted != nil {
+			current.SlurmSubmittedAt = row.submitted
+		}
+		if status == jobs.Running && row.started != nil {
+			current.StartedAt = row.started
+		}
+		return nil
+	})
+	if err == errIdentity || err == errUnconfirmed {
+		// A job can leave the controller before a cancellation reaches it.
+		// Report an already-confirmed terminal result if accounting has it.
+		if done, _ := b.requestRefresh(r); done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return jobs.Snapshot{}, ctx.Err()
+			}
+		}
+		if current, lookupErr := b.lookup(key); lookupErr == nil && jobs.Terminal(current.Status) {
+			return b.pollSnapshot(current, 0, "")
+		}
+	}
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	return b.pollSnapshot(r, 0, "")
+}
+
+func (b *Backend) List(ctx context.Context, instance string) ([]jobs.Snapshot, error) {
+	records, err := b.records(instance)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	waits := make(map[<-chan struct{}]struct{})
+	for _, r := range records {
+		if done, _ := b.requestRefresh(r); done != nil {
+			waits[done] = struct{}{}
+		}
+	}
+	for done := range waits {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	snapshots := make([]jobs.Snapshot, 0, len(records))
+	for _, r := range records {
+		current, err := b.load(r.key())
+		if err != nil {
+			return nil, err
+		}
+		if current.Rejected {
+			continue
+		}
+		_, pollError := b.refreshState(current)
+		if current.Status == "" && pollError == "" {
+			pollError = errUnconfirmed.Error()
+		}
+		snapshots = append(snapshots, current.snapshot(pollError))
+	}
+	return snapshots, nil
 }
 
 func pause(ctx context.Context, delay time.Duration) error {
