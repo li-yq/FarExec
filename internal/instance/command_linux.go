@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 
@@ -11,6 +12,19 @@ import (
 )
 
 const fileHelperPath = "/tmp/.farexec-fs-helper"
+
+var defaultIsolationCommand = []string{
+	"bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+	"--hostname", "farexec",
+	"--setenv", "PATH", "/usr/bin:/bin",
+	"--setenv", "HOME", "/tmp",
+	"--setenv", "LANG", "C.UTF-8",
+	"--ro-bind", "/usr", "/usr",
+	"--ro-bind", "/bin", "/bin",
+	"--ro-bind-try", "/lib", "/lib",
+	"--ro-bind-try", "/lib64", "/lib64",
+	"--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev",
+}
 
 // Command prepares the sandbox. The caller must release it after waiting for
 // the command, or immediately if it decides not to start it or startup fails.
@@ -107,18 +121,11 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 	files = append(files, workspace)
 	extraFiles := []*os.File{workspace}
 
-	args := []string{
-		"--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-		"--hostname", "farexec",
-		"--setenv", "PATH", "/usr/bin:/bin",
-		"--setenv", "HOME", "/tmp",
-		"--setenv", "LANG", "C.UTF-8",
-		"--ro-bind", "/usr", "/usr",
-		"--ro-bind", "/bin", "/bin",
-		"--ro-bind-try", "/lib", "/lib",
-		"--ro-bind-try", "/lib64", "/lib64",
-		"--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev",
+	prefix := s.isolationCommand
+	if prefix == nil {
+		prefix = defaultIsolationCommand
 	}
+	args := slices.Clone(prefix[1:])
 	bind := "--ro-bind-fd"
 	if write {
 		bind = "--bind-fd"
@@ -135,11 +142,13 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 		args = append(args, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath)
 	}
 	args = append(args, "--chdir", workdir, "--")
-	cmd := exec.Command("bwrap", append(args, argv...)...)
+	cmd := exec.Command(prefix[0], append(args, argv...)...)
 	if cmd.Err != nil {
 		return nil, nil, errors.New("bwrap is unavailable")
 	}
-	cmd.Env = []string{}
+	if s.isolationCommand == nil {
+		cmd.Env = []string{}
+	}
 	cmd.ExtraFiles = extraFiles
 	ready = true
 	return cmd, release, nil

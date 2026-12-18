@@ -21,7 +21,8 @@ type config struct {
 		Workdir string `toml:"workdir"`
 	} `toml:"instances"`
 	Isolation struct {
-		Type string `toml:"type"`
+		Type    string   `toml:"type"`
+		Command []string `toml:"command"`
 	} `toml:"isolation"`
 	Execution struct {
 		Default string `toml:"default"`
@@ -31,10 +32,11 @@ type config struct {
 
 // Store manages the instances configured for an executor.
 type Store struct {
-	root            string
-	workdir         string
-	defaultExecutor string
-	executors       map[string]executorConfig
+	root             string
+	workdir          string
+	isolationCommand []string
+	defaultExecutor  string
+	executors        map[string]executorConfig
 }
 
 func Open(configPath string) (*Store, error) {
@@ -68,16 +70,20 @@ func Open(configPath string) (*Store, error) {
 	if cfg.Isolation.Type != "bwrap" {
 		return nil, errors.New("isolation.type must be bwrap")
 	}
+	if cfg.Isolation.Command != nil && !validCommand(cfg.Isolation.Command) {
+		return nil, errors.New("isolation.command must name a program and contain no NUL bytes")
+	}
 	for name, executor := range cfg.Executors {
 		if name == "" || executor.Type != "local" {
 			return nil, errors.New("executors must have a name and type local")
 		}
 	}
 	s := &Store{
-		root:            path.Clean(cfg.Instances.Root),
-		workdir:         workdir,
-		defaultExecutor: cfg.Execution.Default,
-		executors:       cfg.Executors,
+		root:             path.Clean(cfg.Instances.Root),
+		workdir:          workdir,
+		isolationCommand: cfg.Isolation.Command,
+		defaultExecutor:  cfg.Execution.Default,
+		executors:        cfg.Executors,
 	}
 	if s.defaultExecutor == "" || s.CheckExecutor("") != nil {
 		return nil, errors.New("execution.default must name a configured executor")
@@ -102,4 +108,16 @@ func (s *Store) CheckExecutor(name string) error {
 		return errors.New("unknown executor")
 	}
 	return nil
+}
+
+func validCommand(argv []string) bool {
+	if len(argv) == 0 || argv[0] == "" {
+		return false
+	}
+	for _, arg := range argv {
+		if strings.ContainsRune(arg, '\x00') {
+			return false
+		}
+	}
+	return true
 }

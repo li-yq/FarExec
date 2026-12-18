@@ -30,9 +30,16 @@ func TestFileCommandLockAndMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(release)
-		want := []string{bind, "3", s.workdir, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath,
+		want := []string{
+			"bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+			"--hostname", "farexec", "--setenv", "PATH", "/usr/bin:/bin",
+			"--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
+			"--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin",
+			"--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+			"--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev",
+			bind, "3", s.workdir, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath,
 			"--chdir", s.workdir, "--", fileHelperPath, "fs-helper"}
-		if len(cmd.ExtraFiles) != 2 || len(cmd.Args) < len(want) || !slices.Equal(cmd.Args[len(cmd.Args)-len(want):], want) {
+		if len(cmd.ExtraFiles) != 2 || !slices.Equal(cmd.Args, want) || cmd.Env == nil || len(cmd.Env) != 0 {
 			t.Fatalf("unexpected file command: %v (fds: %d)", cmd.Args, len(cmd.ExtraFiles))
 		}
 		return release
@@ -53,6 +60,58 @@ func TestFileCommandLockAndMounts(t *testing.T) {
 	check(false, "--ro-bind-fd")()
 	if _, _, err := s.FileCommand(name, true); !errors.Is(err, errArchived) {
 		t.Fatalf("archived write: %v", err)
+	}
+}
+
+func TestCustomIsolationCommand(t *testing.T) {
+	const name = "sample"
+	base := testConfig(t, filepath.Join(t.TempDir(), "instances"), "/workspace")
+	base = strings.Replace(base, `type = "bwrap"`, `type = "bwrap"`+"\n"+exampleIsolation, 1)
+	s, err := Open(writeConfig(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle(t, s, "instance.create", `{"name":"sample"}`)
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "bwrap"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	prefix := []string{
+		"bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+		"--ro-bind", "/data/rootfs", "/",
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+		"--clearenv", "--setenv", "HOME", "/workspace",
+		"--setenv", "PATH", "/usr/bin:/bin",
+	}
+	for _, tc := range []struct {
+		name    string
+		command func() (*exec.Cmd, func(), error)
+		suffix  []string
+		fds     int
+	}{
+		{"command", func() (*exec.Cmd, func(), error) { return s.Command(name, "", []string{"printf", "hello world", ""}) },
+			[]string{"--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--", "printf", "hello world", ""}, 1},
+		{"file read", func() (*exec.Cmd, func(), error) { return s.FileCommand(name, false) },
+			[]string{"--ro-bind-fd", "3", "/workspace", "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath,
+				"--chdir", "/workspace", "--", fileHelperPath, "fs-helper"}, 2},
+		{"pull", func() (*exec.Cmd, func(), error) { return s.PullCommand(name, "/workspace", []string{"a b"}) },
+			[]string{"--ro-bind-fd", "3", "/workspace", "--chdir", "/workspace", "--", "tar", "-cf", "-", "--", "a b"}, 1},
+		{"push", func() (*exec.Cmd, func(), error) { return s.PushCommand(name, "/workspace", false) },
+			[]string{"--bind-fd", "3", "/workspace", "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath,
+				"--chdir", "/workspace", "--", fileHelperPath, "tar-helper", "."}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, release, err := tc.command()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			want := append(slices.Clone(prefix), tc.suffix...)
+			if !slices.Equal(cmd.Args, want) || len(cmd.ExtraFiles) != tc.fds || cmd.Env != nil {
+				t.Fatalf("unexpected sandbox command %q, fds %d, env %q", cmd.Args, len(cmd.ExtraFiles), cmd.Env)
+			}
+		})
 	}
 }
 
