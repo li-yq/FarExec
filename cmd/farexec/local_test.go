@@ -50,6 +50,29 @@ type localJobList struct {
 	NextCursor string           `json:"next_cursor"`
 }
 
+func TestMCPLocalShortJobReturnsCompleteOutput(t *testing.T) {
+	connect, _ := localGatewayFixture(t)
+	gateway := connect()
+	localResult[localInstanceResult](t, gateway, "remote_instance_create", map[string]any{
+		"target": localRemote, "name": "run",
+	})
+	for _, tc := range []struct {
+		command, output string
+		code            int
+	}{
+		{"printf hello", "hello", 0},
+		{"printf error >&2; exit 7", "error", 7},
+		{":", "", 0},
+	} {
+		got := localResult[localJobResult](t, gateway, "remote_exec", map[string]any{
+			"target": localTarget, "command": tc.command, "yield_time_ms": 1000,
+		})
+		if got.Status != "exited" || !got.OutputEOF || got.Output != tc.output || got.ExitCode == nil || *got.ExitCode != tc.code {
+			t.Errorf("remote_exec(%q) returned %+v", tc.command, got)
+		}
+	}
+}
+
 func TestMCPLocalExecution(t *testing.T) {
 	connect, hostFile := localGatewayFixture(t)
 	gateway := connect()

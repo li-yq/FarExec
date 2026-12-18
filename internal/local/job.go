@@ -13,6 +13,8 @@ import (
 	"farexec/internal/rpc"
 )
 
+const firstOutputGrace = 40 * time.Millisecond
+
 type job struct {
 	instance  string
 	id        string
@@ -152,6 +154,9 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 		defer timer.Stop()
 		deadline = timer.C
 	}
+	var grace *time.Timer
+	var graceDone <-chan time.Time
+	outputReady := cursor != 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return jobs.Snapshot{}, err
@@ -161,7 +166,18 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 			j.mu.Unlock()
 			return jobs.Snapshot{}, errLogCursor
 		}
-		ready := j.status != jobs.Running || (!completion && cursor < j.logs.end)
+		terminal := jobs.Terminal(j.status)
+		ready := terminal && j.outputEOF
+		if !terminal && !completion && cursor < j.logs.end && deadline != nil {
+			if outputReady || j.logs.end-cursor >= logPageSize {
+				ready = true
+			} else if grace == nil {
+				// Let an initial small burst and an imminent exit share a response.
+				grace = time.NewTimer(firstOutputGrace)
+				defer grace.Stop()
+				graceDone = grace.C
+			}
+		}
 		if ready || deadline == nil {
 			s := j.summary()
 			output, end, truncated := j.logs.read(cursor)
@@ -171,12 +187,15 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 			return s, nil
 		}
 		changed := j.changed
-		if completion {
+		if completion && !terminal {
 			changed = j.finished
 		}
 		j.mu.Unlock()
 		select {
 		case <-changed:
+		case <-graceDone:
+			outputReady = true
+			graceDone = nil
 		case <-deadline:
 			deadline = nil
 		case <-ctx.Done():
