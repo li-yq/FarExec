@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -166,6 +167,67 @@ func TestInstanceInvalidParams(t *testing.T) {
 	}
 	if data, err := json.Marshal(handle(t, s, "instance.list", `{}`)); err != nil || string(data) != `{"instances":[]}` {
 		t.Fatalf("unexpected empty response: %s, %v", data, err)
+	}
+}
+
+func TestJobInstanceDirectories(t *testing.T) {
+	s, root, _ := testStore(t, "")
+	handle(t, s, "instance.create", `{"name":"z-active"}`)
+	handle(t, s, "instance.create", `{"name":"a-archived"}`)
+	archivedJobs, err := s.JobInstanceDir("a-archived", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archivedJobs, "retained"), []byte("job"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handle(t, s, "instance.archive", `{"instance":"a-archived"}`)
+	if err := os.Mkdir(filepath.Join(root, "missing-metadata"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("z-active", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	names, err := s.JobInstances()
+	if err != nil || !slices.Equal(names, []string{"a-archived", "z-active"}) {
+		t.Fatalf("job instances %v, error %v", names, err)
+	}
+	for _, tc := range []struct {
+		name     string
+		writable bool
+		err      error
+	}{
+		{"z-active", true, nil},
+		{"a-archived", false, nil},
+		{"a-archived", true, errArchived},
+		{"missing", false, errNotFound},
+		{"missing-metadata", false, errNotFound},
+		{"../outside", false, errInvalidName},
+	} {
+		dir, err := s.JobInstanceDir(tc.name, tc.writable)
+		if !errors.Is(err, tc.err) {
+			t.Fatalf("job directory for %q: %v, want %v", tc.name, err, tc.err)
+		}
+		if tc.err == nil && dir != filepath.Join(root, tc.name, jobsName) {
+			t.Fatalf("job instance directory %q for %q", dir, tc.name)
+		}
+	}
+	if contents, err := os.ReadFile(filepath.Join(archivedJobs, "retained")); err != nil || string(contents) != "job" {
+		t.Fatalf("archived job contents %q, error %v", contents, err)
+	}
+	if _, err := s.JobInstanceDir("alias", false); err == nil {
+		t.Fatal("followed instance symlink")
+	}
+	handle(t, s, "instance.create", `{"name":"unused"}`)
+	dir, err := s.JobInstanceDir("unused", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(archivedJobs, dir); err != nil {
+		t.Fatalf("read-only lookup created storage, or returned an invalid path: %v", err)
+	}
+	if _, err := s.JobInstanceDir("unused", true); err == nil {
+		t.Fatal("followed jobs directory symlink")
 	}
 }
 

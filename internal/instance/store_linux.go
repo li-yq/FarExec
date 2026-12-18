@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 const (
 	metadataName  = "metadata.json"
 	workspaceName = "workspace"
+	jobsName      = "jobs"
 	activityLock  = ".activity.lock"
 	metadataLock  = ".metadata.lock"
 	fileWriteLock = ".file-write.lock"
@@ -242,16 +245,79 @@ func initializeInstance(dir *os.File, m metadata) error {
 }
 
 func (s *Store) list(archived bool) (instanceList, error) {
-	root, err := s.openRoot(false)
+	records, err := s.listInstances()
 	if err != nil {
 		return instanceList{}, err
+	}
+	return instanceList{Instances: slices.DeleteFunc(records, func(r record) bool {
+		return r.Archived != archived
+	})}, nil
+}
+
+// JobInstanceDir resolves an instance's job storage path. Writable access
+// requires an active instance and creates the job directory if needed.
+func (s *Store) JobInstanceDir(name string, writable bool) (string, error) {
+	dir, err := s.openInstance(name)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	if writable {
+		active, err := lock(dir, activityLock, 0, unix.LOCK_SH)
+		if err != nil {
+			return "", err
+		}
+		defer active.Close()
+	}
+	m, err := readMetadata(dir)
+	if err != nil {
+		return "", err
+	}
+	if writable && m.Archived {
+		return "", errArchived
+	}
+	if writable {
+		err := unix.Mkdirat(int(dir.Fd()), jobsName, 0700)
+		if err != nil && !errors.Is(err, unix.EEXIST) {
+			return "", errors.New("cannot create instance job storage")
+		}
+	}
+	jobDir, err := openAt(dir, jobsName, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err == nil {
+		defer jobDir.Close()
+	} else if writable || !errors.Is(err, unix.ENOENT) {
+		return "", errors.New("cannot open instance job storage")
+	}
+	if writable && dir.Sync() != nil {
+		return "", errors.New("cannot save instance job storage")
+	}
+	return filepath.Join(s.root, name, jobsName), nil
+}
+
+// JobInstances lists active and archived instances in name order.
+func (s *Store) JobInstances() ([]string, error) {
+	records, err := s.listInstances()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(records))
+	for i, r := range records {
+		names[i] = r.Name
+	}
+	return names, nil
+}
+
+func (s *Store) listInstances() ([]record, error) {
+	root, err := s.openRoot(false)
+	if err != nil {
+		return nil, err
 	}
 	defer root.Close()
 	entries, err := root.ReadDir(-1)
 	if err != nil {
-		return instanceList{}, errors.New("cannot list instances")
+		return nil, errors.New("cannot list instances")
 	}
-	result := instanceList{Instances: []record{}}
+	records := []record{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.IsDir() || !validName(name) {
@@ -259,7 +325,7 @@ func (s *Store) list(archived bool) (instanceList, error) {
 		}
 		dir, err := openInstance(root, name)
 		if err != nil {
-			return instanceList{}, err
+			return nil, err
 		}
 		m, err := readMetadata(dir)
 		_ = dir.Close()
@@ -267,16 +333,14 @@ func (s *Store) list(archived bool) (instanceList, error) {
 			continue
 		}
 		if err != nil {
-			return instanceList{}, err
+			return nil, err
 		}
-		if m.Archived == archived {
-			result.Instances = append(result.Instances, s.record(name, m))
-		}
+		records = append(records, s.record(name, m))
 	}
-	sort.Slice(result.Instances, func(i, j int) bool {
-		return result.Instances[i].Name < result.Instances[j].Name
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].Name < records[j].Name
 	})
-	return result, nil
+	return records, nil
 }
 
 func (s *Store) change(name string, description *string) (record, error) {
