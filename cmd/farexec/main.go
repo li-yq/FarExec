@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	mainUsage = "usage: farexec {gateway|rpc|exec|pull|push|wrapper|version} [ARGS...]"
+	mainUsage = "usage: farexec {gateway|server|rpc|exec|pull|push|wrapper|version} [ARGS...]"
 	execUsage = "usage: farexec exec [--config PATH] INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]"
 	pullUsage = "usage: farexec pull [--config PATH] --instance ID --base ABSOLUTE_DIR -- FILES..."
 	pushUsage = "usage: farexec push [--config PATH] --instance ID --base ABSOLUTE_DIR [--overwrite]"
@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string) error {
 			return gateway.ServeExecutor(ctx, config, os.Stdin, os.Stdout)
 		}
 		configName = "executor.toml"
-	case "exec", "pull", "push":
+	case "server", "exec", "pull", "push":
 		configName = "executor.toml"
 	case "fs-helper":
 		if len(args) != 0 {
@@ -86,9 +86,21 @@ func run(ctx context.Context, args []string) error {
 
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	config := flags.String("config", "", "path to the configuration TOML file")
-	var name, base string
-	var overwrite bool
+	var name, base, listen string
+	var token, tokenFile *string
+	var overwrite, listenSet bool
 	switch command {
+	case "server":
+		flags.Func("listen", "HTTP or Unix listen address", func(s string) error {
+			if listenSet {
+				return errors.New("listen must be specified exactly once")
+			}
+			listenSet = true
+			listen = s
+			return nil
+		})
+		flags.Func("token", "bearer token", func(s string) error { token = &s; return nil })
+		flags.Func("token-file", "file containing bearer token", func(s string) error { tokenFile = &s; return nil })
 	case "exec":
 		flags.Usage = func() { fmt.Fprintln(flags.Output(), execUsage) }
 	case "pull", "push":
@@ -117,7 +129,7 @@ func run(ctx context.Context, args []string) error {
 		if name == "" || base == "" || flags.NArg() != 0 {
 			return errors.New(pushUsage)
 		}
-	case "gateway", "rpc":
+	case "gateway", "rpc", "server":
 		if flags.NArg() != 0 {
 			return errors.New("unexpected positional arguments")
 		}
@@ -130,6 +142,8 @@ func run(ctx context.Context, args []string) error {
 		*config = filepath.Join(home, ".config", "farexec", configName)
 	}
 	switch command {
+	case "server":
+		return gateway.ServeSocket(ctx, *config, listen, token, tokenFile)
 	case "exec":
 		return runExec(ctx, *config, flags.Args())
 	case "pull", "push":
