@@ -109,7 +109,7 @@ func startJob(t *testing.T, b *Backend) jobs.JobParams {
 }
 
 func (f schedulerFixture) jobPath(j jobs.JobParams, name string) string {
-	return filepath.Join(f.root, j.Instance, "jobs", j.Executor, j.JobID, name)
+	return filepath.Join(f.root, j.Instance, "jobs", j.Executor, activeBucket, j.JobID, name)
 }
 
 func markDue(b *Backend, j jobs.JobParams) {
@@ -177,7 +177,7 @@ func TestSubmissionAndLogResume(t *testing.T) {
 	}
 	f.accountingRows(t, "718", "FAILED", "17:0", job.JobID, submitted.SubmittedAt)
 	reconnected := f.backend(t)
-	if _, err := reconnected.List(t.Context(), "run"); err != nil {
+	if _, err := reconnected.List(t.Context(), jobs.ListQuery{Instance: "run"}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000, WaitFor: "completion"})
@@ -193,7 +193,11 @@ func TestSubmissionAndLogResume(t *testing.T) {
 	if f.read(t, "squeue.calls") != "called\n" || f.read(t, "sacct.calls") != "called\n" {
 		t.Fatal("terminal log reads queried the scheduler again")
 	}
-	if err := os.Truncate(log, 0); err != nil {
+	finishedLog := filepath.Join(f.root, job.Instance, "jobs", job.Executor, doneBucket, job.JobID, logName)
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("terminal job still in active: %v", err)
+	}
+	if err := os.Truncate(finishedLog, 0); err != nil {
 		t.Fatal(err)
 	}
 	shrunk, err := reconnected.Poll(t.Context(), jobs.PollParams{JobParams: job, Cursor: last.NextCursor})
@@ -211,7 +215,7 @@ func TestLostReceiptRecoveryBatchesAndVerifiesCancellation(t *testing.T) {
 			t.Fatal("submission without a receipt succeeded")
 		}
 	}
-	intents, err := b.List(t.Context(), "run")
+	intents, err := b.List(t.Context(), jobs.ListQuery{Instance: "run"})
 	if err != nil || len(intents) != 2 || intents[0].Status != "" || intents[0].PollError == "" {
 		t.Fatalf("unconfirmed intents = %+v, %v", intents, err)
 	}
@@ -254,7 +258,7 @@ func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
 	if _, err := b.Start(t.Context(), jobs.StartParams{Instance: "run", Command: "true"}); err == nil {
 		t.Fatal("submission without a receipt succeeded")
 	}
-	records, err := b.records("run")
+	records, err := b.activeRecords(t.Context(), []string{"run"})
 	if err != nil || len(records) != 1 {
 		t.Fatalf("intent records = %+v, %v", records, err)
 	}
@@ -393,8 +397,55 @@ func TestExplicitRejectionStaysOutOfList(t *testing.T) {
 		err.Error() != "Slurm submission rejected" {
 		t.Fatalf("explicit rejection: %v", err)
 	}
-	list, err := b.List(t.Context(), "run")
+	list, err := b.List(t.Context(), jobs.ListQuery{Instance: "run"})
 	if err != nil || len(list) != 0 || f.read(t, "squeue.calls") != "" {
 		t.Fatalf("list included a rejected submission: %+v, %v", list, err)
+	}
+}
+
+func TestListUsesActiveBucketAndReadsHistoryByDay(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	makeRecord := func(when time.Time, suffix string, terminal bool) record {
+		t.Helper()
+		id := jobDay(when) + "-" + suffix
+		r := record{Instance: "run", Executor: b.name, ID: id, Comment: "farexec-" + id, SubmittedAt: when}
+		if _, err := b.prepare(r, "#!/bin/sh\nexit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+		if terminal {
+			if _, err := b.update(t.Context(), r.key(), func(current *record) error {
+				current.Status = jobs.Exited
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r
+	}
+
+	base := time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
+	newest := makeRecord(base, "a", true)
+	sameDay := makeRecord(base.Add(-time.Hour), "z", true)
+	older := makeRecord(base.AddDate(0, 0, -1), "a", true)
+	active := makeRecord(base.AddDate(0, 0, -2), "a", false)
+	corrupt := makeRecord(base.AddDate(0, 0, -3), "a", true)
+	path := filepath.Join(f.root, "run", "jobs", b.name, doneBucket, corrupt.ID, recordName)
+	if err := os.WriteFile(path, []byte("invalid record"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := b.List(t.Context(), jobs.ListQuery{Status: "active"})
+	if err != nil || len(got) != 1 || got[0].JobID != active.ID ||
+		got[0].Status != "" || got[0].PollError == "" {
+		t.Fatalf("active list = %+v, %v", got, err)
+	}
+	var after *jobs.Snapshot
+	for _, want := range []record{newest, sameDay, older} {
+		got, err = b.List(t.Context(), jobs.ListQuery{Status: jobs.Exited, Limit: 1, After: after})
+		if err != nil || len(got) != 1 || got[0].JobID != want.ID {
+			t.Fatalf("history page for %s = %+v, %v", want.ID, got, err)
+		}
+		after = &got[0]
 	}
 }

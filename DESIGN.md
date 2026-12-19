@@ -280,7 +280,7 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 | 任务 | URI 示例 | 管理者与恢复范围 |
 |---|---|---|
 | local | `job://prep@alpha/local/j-456` | 提交它的 Executor RPC 进程，内存管理，仅当前连接可见 |
-| Slurm | `job://run@beta/batch/261218-83aeac51` | Slurm 后端，使用同一远端映射和执行器名称跨连接、跨客户端恢复 |
+| Slurm | `job://run@beta/batch/20261218-83aeac51` | Slurm 后端，使用同一远端映射和执行器名称跨连接、跨客户端恢复 |
 | 传输 | `transfer://gw-7/t-789` | 启动它的 Gateway 进程，`gw-7` 标识该次进程生命周期 |
 
 执行器名和 ID 各占一个非空路径段，遵循第 3.3 节的路径编码规则。后端自行生成 ID，在同一实例和执行器下不得复用。Gateway 不解析 ID 中的日期或连字符。Slurm 原生 JobID 由后端另存。首版假定执行器名称稳定，删除或改名后按未知执行器处理，不迁移旧引用，也不回退到默认执行器。
@@ -297,7 +297,7 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 
 无参数时明确标注 `scope=gateway_transfers`。每页返回任务 URI、状态、实际可见范围和下一页游标，末页无后续游标。远端列表只覆盖可恢复的远端作业和当前 RPC 进程的 local 作业，其他连接的 local 作业不可见。可用 `status` 筛选、`limit` 限制每页条数。续页时保持查询范围和筛选条件不变，传入上页的 `next_cursor` 作为 `cursor`。列表游标与日志游标不可混用。
 
-**建议** 列表返回摘要，包含作业标识、状态、提交时间和已知的起止时间、退出码。按提交时间倒序排列，同一时间按实例名、执行器名和作业 ID 稳定排序。轮询结果另含输出、日志游标和 EOF。列表查询不消费日志。
+**建议** 列表返回摘要，包含作业标识、状态、提交时间和已知的起止时间、退出码。按提交时间倒序排列，同一时间按实例名、执行器名和作业 ID 稳定排序。轮询结果另含输出、日志游标和 EOF。列表查询不消费日志。`status="active"` 覆盖排队、运行和提交结果未确认的作业。该过滤与单独查询 `queued` 或 `running` 一样，只读取 `active/`。查询历史时先按 `done/` 下目录名的日期倒序筛选，再读取入选日期的作业记录。续页以提交时间及实例、执行器和作业 ID 为边界。
 
 ### 4.3 作业和等待
 
@@ -373,16 +373,16 @@ Gateway 选择 `beta` 的连接，将实例名与命令发送给远端。`exec.s
 
 ```jsonl
 {"jsonrpc":"2.0","id":41,"method":"exec.start","params":{"instance":"run","command":"python src/main.py --config configs/default.yaml","workdir":"/workspace","executor":"batch","options":{"cpus":4}}}
-{"jsonrpc":"2.0","id":41,"result":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false,"cancel_requested":false}}
-{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","cursor":"0","wait_ms":900,"wait_for":"output"}}
-{"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"261218-83aeac51","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
+{"jsonrpc":"2.0","id":41,"result":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false,"cancel_requested":false}}
+{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","cursor":"0","wait_ms":900,"wait_for":"output"}}
+{"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
 ```
 
 Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
 
 ```json
 {
-  "job": "job://run@beta/batch/261218-83aeac51",
+  "job": "job://run@beta/batch/20261218-83aeac51",
   "cursor": "6",
   "yield_time_ms": 30000,
   "wait_for": "completion"
@@ -410,7 +410,7 @@ JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自�
 
 Slurm 后端在工作区外持久化作业记录和日志，换用登录节点后可从共享存储恢复。作业引用用于近期跟踪。需长期保留的日志、结果和检查点由用户命令写入实例工作区，后续通过文件工具访问。首版不自动清理作业记录。
 
-**建议** 每个作业使用 `<instances.root>/<instance>/jobs/<executor>/<job_id>/`，存放 `job.json`、`run.sh` 和 `output.log`。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
+每个 Slurm 作业最初在 `<instances.root>/<instance>/jobs/<executor>/active/<date-hash>/` 保存 `job.json`、`run.sh` 和 `output.log`。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
 
 #### 5.4.2 提交与回执恢复
 

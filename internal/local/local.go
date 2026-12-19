@@ -169,7 +169,7 @@ func (m *Backend) Cancel(_ context.Context, p jobs.JobParams) (jobs.Snapshot, er
 	return j.stop(jobs.Cancelled), nil
 }
 
-func (m *Backend) List(ctx context.Context, instance string) ([]jobs.Snapshot, error) {
+func (m *Backend) List(ctx context.Context, query jobs.ListQuery) ([]jobs.Snapshot, error) {
 	m.mu.Lock()
 	order := m.order
 	m.mu.Unlock()
@@ -179,12 +179,15 @@ func (m *Backend) List(ctx context.Context, instance string) ([]jobs.Snapshot, e
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if instance != "" && j.instance != instance {
+		if query.Instance != "" && j.instance != query.Instance {
 			continue
 		}
 		j.mu.Lock()
-		result = append(result, j.summary())
+		snapshot := j.summary()
 		j.mu.Unlock()
+		if query.Matches(snapshot) {
+			result = append(result, snapshot)
+		}
 	}
-	return result, nil
+	return query.Page(result), nil
 }

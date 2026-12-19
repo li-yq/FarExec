@@ -97,7 +97,7 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	}
 
 	now := time.Now()
-	id := now.Format("060102") + "-" + strings.ToLower(rand.Text())
+	id := jobDay(now) + "-" + strings.ToLower(rand.Text())
 	r := record{
 		Instance: p.Instance, Executor: b.name, ID: id, Comment: "farexec-" + id,
 		SubmittedAt: now, SubmissionClusters: submissionClusters(argv),
@@ -320,42 +320,6 @@ func (b *Backend) Cancel(ctx context.Context, p jobs.JobParams) (jobs.Snapshot, 
 		return jobs.Snapshot{}, err
 	}
 	return b.pollSnapshot(r, 0, "")
-}
-
-func (b *Backend) List(ctx context.Context, instance string) ([]jobs.Snapshot, error) {
-	records, err := b.records(instance)
-	if err != nil {
-		return nil, storageError(err)
-	}
-	waits := make(map[<-chan struct{}]struct{})
-	for _, r := range records {
-		if done, _ := b.requestRefresh(r); done != nil {
-			waits[done] = struct{}{}
-		}
-	}
-	for done := range waits {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	snapshots := make([]jobs.Snapshot, 0, len(records))
-	for _, r := range records {
-		current, err := b.load(r.key())
-		if err != nil {
-			return nil, err
-		}
-		if current.Rejected {
-			continue
-		}
-		_, pollError := b.refreshState(current)
-		if current.Status == "" && pollError == "" {
-			pollError = errUnconfirmed.Error()
-		}
-		snapshots = append(snapshots, current.snapshot(pollError))
-	}
-	return snapshots, nil
 }
 
 func pause(ctx context.Context, delay time.Duration) error {

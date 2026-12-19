@@ -6,20 +6,28 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	recordName = "job.json"
-	scriptName = "run.sh"
-	logName    = "output.log"
+	recordName    = "job.json"
+	scriptName    = "run.sh"
+	logName       = "output.log"
+	activeBucket  = "active"
+	doneBucket    = "done"
+	jobDateLayout = "20060102"
 )
+
+var validJobID = regexp.MustCompile(`^[0-9]{8}-[a-z0-9]+$`)
 
 type jobKey struct {
 	instance string
@@ -117,7 +125,7 @@ func (b *Backend) executorDir(instance string, create bool) (string, *os.File, e
 }
 
 func (b *Backend) jobDir(key jobKey) (*os.File, error) {
-	if !validSegment.MatchString(key.instance) || !validSegment.MatchString(key.id) {
+	if !validSegment.MatchString(key.instance) || !validJobID.MatchString(key.id) {
 		return nil, errJobUnavailable
 	}
 	_, dir, err := b.executorDir(key.instance, false)
@@ -125,11 +133,26 @@ func (b *Backend) jobDir(key jobKey) (*os.File, error) {
 		return nil, errJobUnavailable
 	}
 	defer dir.Close()
-	jobDir, err := openDir(dir, key.id, false)
-	if err != nil {
-		return nil, errJobUnavailable
+	// Jobs can only move from active to done. Read in that order so a
+	// concurrent move between the two lookups cannot hide the record.
+	for _, bucket := range []string{activeBucket, doneBucket} {
+		parent, err := openDir(dir, bucket, false)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, errStorage
+		}
+		child, err := openDir(parent, key.id, false)
+		_ = parent.Close()
+		if !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return nil, errJobUnavailable
+			}
+			return child, nil
+		}
 	}
-	return jobDir, nil
+	return nil, errJobUnavailable
 }
 
 func (b *Backend) prepare(r record, script string) (string, error) {
@@ -138,11 +161,24 @@ func (b *Backend) prepare(r record, script string) (string, error) {
 		return "", storageError(err)
 	}
 	defer executorDir.Close()
-	// Mkdirat without EEXIST handling prevents a job ID from ever being reused.
-	if err := unix.Mkdirat(int(executorDir.Fd()), r.ID, 0700); err != nil {
+	active, err := openDir(executorDir, activeBucket, true)
+	if err != nil {
 		return "", errStorage
 	}
-	dir, err := openDir(executorDir, r.ID, false)
+	defer active.Close()
+	done, err := openDir(executorDir, doneBucket, true)
+	if err != nil {
+		return "", errStorage
+	}
+	_ = done.Close()
+	if executorDir.Sync() != nil {
+		return "", errStorage
+	}
+	// Mkdirat without EEXIST handling prevents a job ID from ever being reused.
+	if err := unix.Mkdirat(int(active.Fd()), r.ID, 0700); err != nil {
+		return "", errStorage
+	}
+	dir, err := openDir(active, r.ID, false)
 	if err != nil {
 		return "", errStorage
 	}
@@ -153,10 +189,10 @@ func (b *Backend) prepare(r record, script string) (string, error) {
 	if err := createFile(dir, logName, ""); err != nil {
 		return "", errStorage
 	}
-	if err := saveRecord(dir, r); err != nil || executorDir.Sync() != nil {
+	if err := saveRecord(dir, r); err != nil || active.Sync() != nil {
 		return "", errStorage
 	}
-	return filepath.Join(path, r.ID), nil
+	return filepath.Join(path, activeBucket, r.ID), nil
 }
 
 func storageError(err error) error {
@@ -205,7 +241,8 @@ func (b *Backend) readRecord(dir *os.File, key jobKey) (record, error) {
 	data, err := io.ReadAll(io.LimitReader(file, 64<<10))
 	if err != nil || json.Unmarshal(data, &r) != nil ||
 		r.key() != key || r.Executor != b.name || r.Comment != "farexec-"+key.id ||
-		r.SubmittedAt.IsZero() || (r.NativeID != "" && !validNativeID.MatchString(r.NativeID)) ||
+		r.SubmittedAt.IsZero() || !strings.HasPrefix(key.id, jobDay(r.SubmittedAt)+"-") ||
+		(r.NativeID != "" && !validNativeID.MatchString(r.NativeID)) ||
 		(r.Cluster != "" && !validNamedCluster(r.Cluster)) {
 		return record{}, errStorage
 	}
@@ -274,68 +311,45 @@ func (b *Backend) update(ctx context.Context, key jobKey, change func(*record) e
 	if err := saveRecord(dir, r); err != nil {
 		return r, errStorage
 	}
+	if r.Rejected || jobs.Terminal(r.Status) {
+		b.moveToDone(key)
+	}
 	return r, nil
 }
 
-func (b *Backend) records(instance string) ([]record, error) {
-	instances := []string{instance}
-	if instance == "" {
-		var err error
-		instances, err = b.store.JobInstances()
-		if err != nil {
-			return nil, err
-		}
+// moveToDone runs after the terminal record is durable. A failed move leaves
+// that record visible in active so listing can retry it later.
+func (b *Backend) moveToDone(key jobKey) {
+	if err := b.renameToDone(key); err != nil {
+		slog.Warn("could not move terminal Slurm job to done", "executor", b.name, "instance", key.instance, "job", key.id, "error", err)
 	}
-	var records []record
-	for _, instance := range instances {
-		rows, err := b.instanceRecords(instance)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, rows...)
-	}
-	return records, nil
 }
 
-func (b *Backend) instanceRecords(instance string) ([]record, error) {
-	_, dir, err := b.executorDir(instance, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+func (b *Backend) renameToDone(key jobKey) error {
+	_, dir, err := b.executorDir(key.instance, false)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer dir.Close()
-	// Use the descriptor for type checks even when dirents have no type.
-	names, err := dir.Readdirnames(-1)
+	active, err := openDir(dir, activeBucket, false)
 	if err != nil {
-		return nil, errStorage
+		return err
 	}
-	var records []record
-	for _, name := range names {
-		if !validSegment.MatchString(name) {
-			continue
-		}
-		key := jobKey{instance: instance, id: name}
-		jobDir, err := openDir(dir, key.id, false)
-		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) {
-			continue
-		}
-		if err != nil {
-			return nil, errStorage
-		}
-		r, err := b.readRecord(jobDir, key)
-		jobDir.Close()
-		if errors.Is(err, os.ErrNotExist) {
-			// Submission preparation has not published its intent yet.
-			continue
-		}
-		if err != nil {
-			return nil, errStorage
-		}
-		if !r.Rejected {
-			records = append(records, r)
-		}
+	defer active.Close()
+	done, err := openDir(dir, doneBucket, false)
+	if err != nil {
+		return err
 	}
-	return records, nil
+	defer done.Close()
+	if err := unix.Renameat(int(active.Fd()), key.id, int(done.Fd()), key.id); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			// Another connection may already have moved the same job.
+			moved, lookupErr := openDir(done, key.id, false)
+			if lookupErr == nil {
+				return moved.Close()
+			}
+		}
+		return err
+	}
+	return errors.Join(done.Sync(), active.Sync())
 }

@@ -157,6 +157,8 @@ cpus = { default = 1, min = 1, max = 8 }
 
 提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `remote_poll` 续读日志。`remote_jobs` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
 
+Slurm 作业目录使用 `<instances.root>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
+
 Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。归档实例前请先确认没有在途提交、排队或运行中的 Slurm 作业。
 
 默认隔离适用于 local 和 Slurm。站点可通过 `[isolation].command` 提供 bwrap 命令及基础参数，控制 rootfs、环境变量、网络等行为。完整示例及 Slurm 参数边界见 [设计文档](DESIGN.md)。

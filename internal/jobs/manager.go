@@ -3,6 +3,7 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"path"
 	"regexp"
@@ -17,10 +18,15 @@ type Manager struct {
 	defaultName string
 	backends    map[string]Backend
 	persistent  bool
+	cursorScope string
 }
 
 func NewManager(defaultName string, backends map[string]Backend, persistent bool) *Manager {
-	return &Manager{defaultName: defaultName, backends: backends, persistent: persistent}
+	m := &Manager{defaultName: defaultName, backends: backends, persistent: persistent}
+	if !persistent {
+		m.cursorScope = rand.Text()
+	}
+	return m
 }
 
 func decode(raw json.RawMessage, dst any) error {

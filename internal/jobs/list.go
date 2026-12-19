@@ -43,13 +43,47 @@ type listResult struct {
 }
 
 type listCursor struct {
-	Instance string
-	Status   string
-	Anchor   [3]string
+	Instance    string
+	Status      string
+	SubmittedAt time.Time
+	Anchor      [3]string
+	Scope       string
 }
 
-func listKey(s Snapshot) [3]string {
-	return [3]string{s.Instance, s.Executor, s.JobID}
+// ListQuery is the portion of each backend's ordered results needed by the
+// merged page. After is an exclusive boundary, even if its job is gone.
+type ListQuery struct {
+	Instance string
+	Status   string
+	After    *Snapshot
+	Limit    int
+}
+
+func (q ListQuery) Matches(s Snapshot) bool {
+	if q.Instance != "" && s.Instance != q.Instance {
+		return false
+	}
+	if q.Status == "active" {
+		if Terminal(s.Status) {
+			return false
+		}
+	} else if q.Status != "" && q.Status != s.Status {
+		return false
+	}
+	return q.After == nil || CompareNewest(s, *q.After) > 0
+}
+
+func CompareNewest(a, b Snapshot) int {
+	return cmp.Or(b.SubmittedAt.Compare(a.SubmittedAt),
+		cmp.Compare(a.Instance, b.Instance), cmp.Compare(a.Executor, b.Executor), cmp.Compare(a.JobID, b.JobID))
+}
+
+func (q ListQuery) Page(snapshots []Snapshot) []Snapshot {
+	slices.SortFunc(snapshots, CompareNewest)
+	if q.Limit > 0 && len(snapshots) > q.Limit {
+		return snapshots[:q.Limit]
+	}
+	return snapshots
 }
 
 func (m *Manager) list(ctx context.Context, p listParams) (listResult, error) {
@@ -57,7 +91,7 @@ func (m *Manager) list(ctx context.Context, p listParams) (listResult, error) {
 		return listResult{}, rpc.PublicError("invalid instance name")
 	}
 	switch p.Status {
-	case "", Queued, Running, Exited, Cancelled, TimedOut, Failed:
+	case "", "active", Queued, Running, Exited, Cancelled, TimedOut, Failed:
 	default:
 		return listResult{}, rpc.PublicError("invalid job status")
 	}
@@ -70,53 +104,48 @@ func (m *Manager) list(ctx context.Context, p listParams) (listResult, error) {
 		}
 	}
 
-	var cursor listCursor
+	query := ListQuery{Instance: p.Instance, Status: p.Status, Limit: limit + 1}
 	if p.Cursor != "" {
+		var cursor listCursor
 		data, err := base64.RawURLEncoding.DecodeString(p.Cursor)
 		if err != nil || json.Unmarshal(data, &cursor) != nil ||
-			cursor.Instance != p.Instance || cursor.Status != p.Status || cursor.Anchor[2] == "" {
+			cursor.Instance != p.Instance || cursor.Status != p.Status ||
+			cursor.Anchor[2] == "" || cursor.SubmittedAt.IsZero() || cursor.Scope != m.cursorScope {
 			return listResult{}, errListCursor
+		}
+		query.After = &Snapshot{
+			Instance: cursor.Anchor[0], Executor: cursor.Anchor[1], JobID: cursor.Anchor[2],
+			SubmittedAt: cursor.SubmittedAt,
 		}
 	}
 
 	var snapshots []Snapshot
 	for _, backend := range m.backends {
-		snap, err := backend.List(ctx, p.Instance)
+		snap, err := backend.List(ctx, query)
 		if err != nil {
 			return listResult{}, err
 		}
 		snapshots = append(snapshots, snap...)
 	}
-	slices.SortFunc(snapshots, func(a, b Snapshot) int {
-		return cmp.Or(b.SubmittedAt.Compare(a.SubmittedAt),
-			cmp.Compare(a.Instance, b.Instance), cmp.Compare(a.Executor, b.Executor), cmp.Compare(a.JobID, b.JobID))
-	})
-	if p.Cursor != "" {
-		i := slices.IndexFunc(snapshots, func(s Snapshot) bool { return listKey(s) == cursor.Anchor })
-		if i < 0 {
-			return listResult{}, errListCursor
-		}
-		snapshots = snapshots[i+1:]
-	}
+	snapshots = query.Page(snapshots)
 
 	result := listResult{Scope: "executor_connection", Jobs: make([]summary, 0, min(limit, len(snapshots)))}
 	if m.persistent {
 		result.Scope = "remote_jobs"
 	}
-	var anchor [3]string
+	if len(snapshots) > limit {
+		anchor := snapshots[limit-1]
+		cursor, err := json.Marshal(listCursor{
+			Instance: p.Instance, Status: p.Status, SubmittedAt: anchor.SubmittedAt,
+			Anchor: [3]string{anchor.Instance, anchor.Executor, anchor.JobID}, Scope: m.cursorScope,
+		})
+		if err != nil {
+			return listResult{}, err
+		}
+		result.NextCursor = base64.RawURLEncoding.EncodeToString(cursor)
+		snapshots = snapshots[:limit]
+	}
 	for _, s := range snapshots {
-		if p.Status != "" && s.Status != p.Status {
-			continue
-		}
-		if len(result.Jobs) == limit {
-			cursor, err := json.Marshal(listCursor{Instance: p.Instance, Status: p.Status, Anchor: anchor})
-			if err != nil {
-				return listResult{}, err
-			}
-			result.NextCursor = base64.RawURLEncoding.EncodeToString(cursor)
-			break
-		}
-		anchor = listKey(s)
 		result.Jobs = append(result.Jobs, summary{
 			Instance: s.Instance, Executor: s.Executor, JobID: s.JobID, Status: s.Status, ExitCode: s.ExitCode,
 			PollError: s.PollError, SubmittedAt: s.SubmittedAt, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,

@@ -69,5 +69,5 @@ type Backend interface {
 	Start(context.Context, StartParams) (Snapshot, error)
 	Poll(context.Context, PollParams) (Snapshot, error)
 	Cancel(context.Context, JobParams) (Snapshot, error)
-	List(context.Context, string) ([]Snapshot, error)
+	List(context.Context, ListQuery) ([]Snapshot, error)
 }

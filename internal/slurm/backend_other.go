@@ -32,6 +32,6 @@ func (*Backend) Cancel(context.Context, jobs.JobParams) (jobs.Snapshot, error) {
 	return jobs.Snapshot{}, errUnsupported
 }
 
-func (*Backend) List(context.Context, string) ([]jobs.Snapshot, error) {
+func (*Backend) List(context.Context, jobs.ListQuery) ([]jobs.Snapshot, error) {
 	return nil, errUnsupported
 }

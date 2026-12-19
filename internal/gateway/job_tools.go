@@ -50,7 +50,7 @@ type cancelInput struct {
 
 type jobsInput struct {
 	Target *string `json:"target,omitempty" jsonschema:"Remote or instance URI. Omit to list transfers on this gateway."`
-	Status *string `json:"status,omitempty"`
+	Status *string `json:"status,omitempty" jsonschema:"Status filter. For command jobs active includes queued, running and unconfirmed submissions."`
 	Limit  *int    `json:"limit,omitempty"`
 	Cursor *string `json:"cursor,omitempty" jsonschema:"List cursor from the previous page of the same query."`
 }
