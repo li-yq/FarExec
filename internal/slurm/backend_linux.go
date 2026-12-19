@@ -298,11 +298,11 @@ func (b *Backend) Cancel(ctx context.Context, p jobs.JobParams) (jobs.Snapshot, 
 		if err != nil {
 			return err
 		}
-		row, found, ambiguous := latestMatch(*current, rows)
-		if ambiguous || !found ||
-			(current.SlurmSubmittedAt != nil && row.submitted != nil && row.submitted.Before(*current.SlurmSubmittedAt)) {
+		matching := matchingRows(*current, rows)
+		if len(matching) != 1 {
 			return errIdentity
 		}
+		row := matching[0]
 		status := activeStatus(row.state)
 		if status == "" {
 			return errUnconfirmed
@@ -313,9 +313,6 @@ func (b *Backend) Cancel(ctx context.Context, p jobs.JobParams) (jobs.Snapshot, 
 		current.CancelRequested = true
 		current.Status = status
 		current.ObservedAt = observedAt
-		if row.submitted != nil {
-			current.SlurmSubmittedAt = row.submitted
-		}
 		if status == jobs.Running && row.started != nil {
 			current.StartedAt = row.started
 		}

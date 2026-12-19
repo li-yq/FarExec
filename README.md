@@ -179,7 +179,7 @@ share_workspaces = true
 ```toml
 [executors.batch]
 type = "slurm"
-sbatch_command = ["sbatch", "--cpus-per-task={cpus}"]
+sbatch_command = ["sbatch", "--no-requeue", "--cpus-per-task={cpus}"]
 
 [executors.batch.resources]
 cpus = { default = 1, min = 1, max = 8 }
@@ -189,7 +189,7 @@ cpus = { default = 1, min = 1, max = 8 }
 
 Slurm 作业目录使用 `<instances.root>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
 
-Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。登录节点和计算节点之间的共享文件系统需要支持跨节点的 `flock` 互斥和原子重命名。升级时请先退出仍在使用旧版提交流程的 Executor。
+Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。站点须确保 FarExec 作业不会被自动或手动重排队。示例通过 `--no-requeue` 请求禁用自动重排队，管理员还需核对站点策略。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。登录节点和计算节点之间的共享文件系统需要支持跨节点的 `flock` 互斥和原子重命名。升级时请先退出仍在使用旧版提交流程的 Executor。
 
 默认隔离适用于 local 和 Slurm。站点可通过 `[isolation].command` 提供 bwrap 命令及基础参数，控制 rootfs、环境变量、网络等行为。完整示例及 Slurm 参数边界见 [设计文档](DESIGN.md)。
 

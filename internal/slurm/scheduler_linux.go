@@ -240,7 +240,7 @@ func (b *Backend) queue(ctx context.Context, cluster string) ([]schedulerRow, er
 }
 
 func (b *Backend) accounting(ctx context.Context, cluster string, from time.Time, ids []string) ([]schedulerRow, error) {
-	argv := []string{"sacct", "-X", "-n", "-P", "--duplicates", "--user=" + b.uid,
+	argv := []string{"sacct", "-X", "-n", "-P", "--user=" + b.uid,
 		"-o", "JobIDRaw,State%40,ExitCode,Comment%128,Cluster%64,Submit,Start,End",
 		"--starttime=" + from.Add(-submitSlack).Local().Format(timeLayout),
 		"--endtime=" + time.Now().Add(submitSlack).Local().Format(timeLayout)}
@@ -273,7 +273,7 @@ func matches(r record, row schedulerRow) bool {
 
 func activeStatus(state string) string {
 	switch state {
-	case "PENDING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "RESV_DEL_HOLD", "SPECIAL_EXIT":
+	case "PENDING", "RESV_DEL_HOLD":
 		return jobs.Queued
 	case "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED", "SIGNALING", "STAGE_OUT", "RESIZING":
 		return jobs.Running
@@ -293,8 +293,6 @@ func accountingStatus(row schedulerRow) (string, *int) {
 		exit = &code
 	}
 	switch state {
-	case "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD":
-		return jobs.Queued, nil
 	case "COMPLETED":
 		return jobs.Exited, exit
 	case "CANCELLED":
@@ -306,12 +304,7 @@ func accountingStatus(row schedulerRow) (string, *int) {
 			return jobs.Exited, exit
 		}
 		return jobs.Failed, exit
-	case "PREEMPTED":
-		if row.finished == nil {
-			return "", nil
-		}
-		return jobs.Failed, exit
-	case "BOOT_FAIL", "NODE_FAIL", "OUT_OF_MEMORY", "REVOKED", "LAUNCH_FAILED":
+	case "PREEMPTED", "BOOT_FAIL", "NODE_FAIL", "OUT_OF_MEMORY", "REVOKED", "LAUNCH_FAILED":
 		return jobs.Failed, exit
 	default:
 		return "", nil

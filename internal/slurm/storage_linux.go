@@ -40,7 +40,6 @@ type record struct {
 	SubmissionClusters              []string
 	SubmittedAt, ObservedAt         time.Time
 	StartedAt, FinishedAt           *time.Time
-	SlurmSubmittedAt                *time.Time
 	Status                          string
 	ExitCode                        *int
 	CancelRequested, Rejected       bool

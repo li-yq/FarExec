@@ -346,7 +346,7 @@ cat "$FAREXEC_SLURM_FIXTURE/squeue.out"
 	}
 }
 
-func TestPreemptionAndSymlinkedLog(t *testing.T) {
+func TestPreemptionIsTerminal(t *testing.T) {
 	f := newFixture(t)
 	b := f.backend(t)
 	f.write(t, "sbatch.out", "42;alpha\n")
@@ -358,23 +358,40 @@ func TestPreemptionAndSymlinkedLog(t *testing.T) {
 	f.queueRows(t, "42", "PREEMPTED", job.JobID, r.SubmittedAt)
 	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
 	p, err := pollAfterRefresh(t, b, job)
-	if err != nil || jobs.Terminal(p.Status) || p.PollError == "" || p.OutputEOF {
-		t.Fatalf("preemption still visible in the controller: %+v, %v", p, err)
+	if err != nil || p.Status != jobs.Failed || p.PollError != "" || !p.OutputEOF || p.ExitCode != nil {
+		t.Fatalf("accounted preemption = %+v, %v", p, err)
 	}
-	markDue(b, job)
-	f.accountingRows(t, "42", "REQUEUE_HOLD", "0:0", job.JobID, r.SubmittedAt.Add(time.Second))
-	p, err = pollAfterRefresh(t, b, job)
-	if err != nil || p.Status != jobs.Queued || p.PollError != "" {
-		t.Fatalf("accounting requeue: %+v, %v", p, err)
-	}
-	markDue(b, job)
-	f.write(t, "squeue.out", "")
-	f.accountingRows(t, "42", "PREEMPTED", "0:15", job.JobID, r.SubmittedAt)
-	p, err = pollAfterRefresh(t, b, job)
-	if err != nil || p.Status != jobs.Queued || p.PollError == "" {
-		t.Fatalf("an older allocation finalized a requeued job: %+v, %v", p, err)
-	}
+}
 
+func TestAmbiguousAllocation(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "42;alpha\n")
+	job := startJob(t, b)
+	now := time.Now()
+	f.accountingRows(t, "42", "COMPLETED", "0:0", job.JobID, now)
+	first := f.read(t, "sacct.out")
+	f.accountingRows(t, "42", "FAILED", "1:0", job.JobID, now.Add(time.Second))
+	f.write(t, "sacct.out", first+f.read(t, "sacct.out"))
+	p, err := pollAfterRefresh(t, b, job)
+	if err != nil || p.Status != jobs.Queued || p.PollError != errIdentity.Error() {
+		t.Fatalf("ambiguous accounting = %+v, %v", p, err)
+	}
+	f.queueRows(t, "42", "RUNNING", job.JobID, now)
+	first = f.read(t, "squeue.out")
+	f.queueRows(t, "42", "RUNNING", job.JobID, now.Add(time.Second))
+	f.write(t, "squeue.out", first+f.read(t, "squeue.out"))
+	if _, err := b.Cancel(t.Context(), job); err != errIdentity || f.read(t, "scancel.calls") != "" {
+		t.Fatalf("ambiguous cancellation = %v", err)
+	}
+}
+
+func TestSymlinkedLog(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "42;alpha\n")
+	job := startJob(t, b)
+	f.queueRows(t, "42", "RUNNING", job.JobID, time.Now())
 	f.write(t, "outside", "sensitive data")
 	log := f.jobPath(job, logName)
 	if err := os.Remove(log); err != nil {
@@ -383,7 +400,7 @@ func TestPreemptionAndSymlinkedLog(t *testing.T) {
 	if err := os.Symlink(filepath.Join(f.dir, "outside"), log); err != nil {
 		t.Fatal(err)
 	}
-	p, err = pollAfterRefresh(t, b, job)
+	p, err := pollAfterRefresh(t, b, job)
 	if err != nil || p.Output != "" || p.OutputEOF || !strings.Contains(p.PollError, "cannot read Slurm job output") {
 		t.Fatalf("symlinked log was accepted: %+v, %v", p, err)
 	}

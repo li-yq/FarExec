@@ -238,52 +238,31 @@ func matchingRows(r record, rows []schedulerRow) []schedulerRow {
 	return matched
 }
 
-func latestMatch(r record, rows []schedulerRow) (schedulerRow, bool, bool) {
-	var latest schedulerRow
-	found, ambiguous := false, false
-	for _, row := range rows {
-		if !matches(r, row) {
-			continue
-		}
-		if !found {
-			latest, found = row, true
-			continue
-		}
-		if row.id != latest.id || (row.cluster != "" && latest.cluster != "" && row.cluster != latest.cluster) {
-			return schedulerRow{}, false, true
-		}
-		// Slurm accounting can retain earlier runs of a requeued job.
-		if row.submitted == nil || latest.submitted == nil || row.submitted.Equal(*latest.submitted) {
-			ambiguous = true
-		} else if row.submitted.After(*latest.submitted) {
-			latest, ambiguous = row, false
-		}
-	}
-	return latest, found, ambiguous
-}
-
 func (b *Backend) applyObservation(ctx context.Context, r record, observedAt time.Time, obs *observations) (string, error) {
-	queued, inQueue, queueAmbiguous := latestMatch(r, obs.queue)
-	counted, inAccounting, accountingAmbiguous := latestMatch(r, obs.accounting)
-	if queueAmbiguous || accountingAmbiguous ||
-		(inQueue && inAccounting && (queued.id != counted.id ||
-			(queued.cluster != "" && counted.cluster != "" && queued.cluster != counted.cluster))) {
+	// Each source must identify at most one allocation for this submission.
+	if len(obs.queue) > 1 || len(obs.accounting) > 1 {
 		return "", errIdentity
 	}
-
-	row, status, exit := queued, activeStatus(queued.state), (*int)(nil)
-	if status == "" && inAccounting {
-		accountStatus, accountExit := accountingStatus(counted)
-		if (!inQueue || queued.state != "PREEMPTED" || accountStatus == jobs.Queued) &&
-			(queued.submitted == nil || counted.submitted == nil || !counted.submitted.Before(*queued.submitted)) {
-			row, status, exit = counted, accountStatus, accountExit
+	var row schedulerRow
+	if len(obs.queue) == 1 {
+		row = obs.queue[0]
+	}
+	status, exit := activeStatus(row.state), (*int)(nil)
+	if len(obs.accounting) == 1 {
+		account := obs.accounting[0]
+		if row.id != "" && (row.id != account.id ||
+			(row.cluster != "" && account.cluster != "" && row.cluster != account.cluster)) {
+			return "", errIdentity
+		}
+		if status == "" {
+			row = account
+			status, exit = accountingStatus(row)
+		} else if row.cluster == "" {
+			row.cluster = account.cluster
 		}
 	}
-	if (!inQueue && !inAccounting) || (status == "" && r.NativeID != "") {
+	if row.id == "" || (status == "" && r.NativeID != "") {
 		return "", errUnconfirmed
-	}
-	if row.id == "" {
-		row = counted
 	}
 
 	current, err := b.update(ctx, r.key(), func(current *record) error {
@@ -293,23 +272,14 @@ func (b *Backend) applyObservation(ctx context.Context, r record, observedAt tim
 		if jobs.Terminal(current.Status) || current.ObservedAt.After(observedAt) {
 			return nil
 		}
-		if current.SlurmSubmittedAt != nil && row.submitted != nil && row.submitted.Before(*current.SlurmSubmittedAt) {
-			return errUnconfirmed
-		}
 		if current.NativeID == "" {
 			current.NativeID = row.id
 			current.Cluster = row.cluster
-			if current.Cluster == "" && inAccounting {
-				current.Cluster = counted.cluster
-			}
 		}
 		if status != "" {
 			current.ObservedAt = observedAt
 			current.Status = status
 			current.ExitCode = exit
-			if row.submitted != nil {
-				current.SlurmSubmittedAt = row.submitted
-			}
 			if status != jobs.Queued && row.started != nil {
 				current.StartedAt = row.started
 			}
