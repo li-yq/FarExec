@@ -45,12 +45,17 @@ func TestTransferCommand(t *testing.T) {
 	if push.SysProcAttr.Pdeathsig != syscall.SIGKILL || !slices.Contains(push.Args, "--die-with-parent") {
 		t.Fatalf("push is missing parent death cleanup: %+v", push)
 	}
-	if _, done, err := s.FileCommand("sample", true); !errors.Is(err, ErrFileBusy) {
-		if done != nil {
-			done()
-		}
-		t.Fatalf("file writers must wait for push: %v", err)
+	_, doneWrite, err := s.FileCommand("sample", true)
+	if err != nil {
+		t.Fatalf("file writer during push: %v", err)
 	}
+	defer doneWrite()
+	_, donePush, err := s.PushCommand("sample", s.workdir, false)
+	if err != nil {
+		t.Fatalf("another push during file write: %v", err)
+	}
+	donePush()
+	doneWrite()
 	if _, err := s.Handle("instance.archive", []byte(`{"instance":"sample"}`)); !errors.Is(err, errBusy) {
 		t.Fatalf("archive during push: %v", err)
 	}

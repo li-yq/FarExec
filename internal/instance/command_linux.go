@@ -50,7 +50,7 @@ func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(),
 // FileCommand prepares the sandboxed helper. A busy writer may be retried
 // until the caller's deadline. The caller releases the locks after waiting.
 func (s *Store) FileCommand(name string, write bool) (*exec.Cmd, func(), error) {
-	return s.command(name, s.workdir, []string{fileHelperPath, "fs-helper"}, sandboxOptions{helper: true, write: write})
+	return s.command(name, s.workdir, []string{fileHelperPath, "fs-helper"}, sandboxOptions{helper: true, write: write, serialize: write})
 }
 
 // IsFileHelper checks that the helper is the sandbox's PID 1 and is mounted read-only.
@@ -67,9 +67,10 @@ func IsFileHelper() bool {
 }
 
 type sandboxOptions struct {
-	helper bool
-	write  bool
-	share  bool
+	serialize bool // File writes and edits only. Transfers coordinate paths with their caller.
+	helper    bool
+	write     bool
+	share     bool
 }
 
 func (s *Store) command(name, workdir string, argv []string, opts sandboxOptions) (*exec.Cmd, func(), error) {
@@ -111,7 +112,7 @@ func (s *Store) command(name, workdir string, argv []string, opts sandboxOptions
 	if opts.write && m.Archived {
 		return nil, nil, errArchived
 	}
-	if opts.helper && opts.write {
+	if opts.serialize {
 		guard, err := lock(dir, fileWriteLock, unix.O_CREAT, unix.LOCK_EX|unix.LOCK_NB)
 		if errors.Is(err, errBusy) {
 			return nil, nil, ErrFileBusy
