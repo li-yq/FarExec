@@ -64,6 +64,7 @@ type jobSnapshot struct {
 	Output          string `json:"output"`
 	NextCursor      string `json:"next_cursor"`
 	OutputEOF       bool   `json:"output_eof"`
+	OutputExpired   bool   `json:"output_expired,omitempty" jsonschema:"Completed local output was evicted. Job status and exit code still apply."`
 	CancelRequested bool   `json:"cancel_requested"`
 	Truncated       bool   `json:"truncated,omitempty"`
 	Job             string `json:"job"`

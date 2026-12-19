@@ -34,6 +34,7 @@ type Snapshot struct {
 	Output          string     `json:"output"`
 	NextCursor      string     `json:"next_cursor"`
 	OutputEOF       bool       `json:"output_eof"`
+	OutputExpired   bool       `json:"output_expired,omitempty"`
 	CancelRequested bool       `json:"cancel_requested"`
 	Truncated       bool       `json:"truncated,omitempty"`
 	PollError       string     `json:"poll_error,omitempty"`

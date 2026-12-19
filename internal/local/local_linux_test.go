@@ -404,3 +404,83 @@ func TestLocalValidationAndStartupFailure(t *testing.T) {
 		t.Fatalf("startup failure recorded a job: %+v", list)
 	}
 }
+
+func TestCompletedLogsExpireWithoutLosingJobOrCursor(t *testing.T) {
+	store := &testStore{command: func(_, _ string, argv []string) *exec.Cmd {
+		return exec.Command("/bin/sh", "-c", argv[2])
+	}}
+	m := newManager(store)
+	defer m.Close()
+	start := func(command string) jobs.Snapshot {
+		t.Helper()
+		s := call[jobs.Snapshot](t, m, "exec.start", map[string]any{"instance": "run", "command": command})
+		m.active.Wait()
+		return s
+	}
+
+	short := start("printf short")
+	full := finishJob(t, m, short, "0")
+	if full.Output != "short" || !full.OutputEOF || full.OutputExpired {
+		t.Fatalf("initial output = %+v", full)
+	}
+	large := start("head -c 100000 /dev/zero | tr '\\000' a")
+	first := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(large, "0", 0, "completion"))
+	if first.OutputEOF || len(first.Output) != logPageSize {
+		t.Fatalf("initial large output has %d bytes, EOF = %t", len(first.Output), first.OutputEOF)
+	}
+
+	m.mu.Lock()
+	m.pruneLogs(time.Now().Add(deliveredLogTTL), completedLogBudget)
+	m.mu.Unlock()
+	expired := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(short, "0", 0, "completion"))
+	if !expired.OutputExpired || !expired.Truncated || !expired.OutputEOF ||
+		expired.Output != "" || expired.NextCursor != full.NextCursor ||
+		expired.ExitCode == nil || *expired.ExitCode != 0 || expired.Status != jobs.Exited {
+		t.Fatalf("expired output = %+v", expired)
+	}
+	remaining := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(large, first.NextCursor, 0, "completion"))
+	if remaining.OutputExpired || !remaining.OutputEOF || len(remaining.Output) != 100000-logPageSize {
+		t.Fatalf("after delivering one page, the remaining output has %d bytes, EOF = %t, expired = %t",
+			len(remaining.Output), remaining.OutputEOF, remaining.OutputExpired)
+	}
+
+	unread := start("printf unread")
+	m.mu.Lock()
+	m.pruneLogs(time.Now().Add(completedLogTTL), completedLogBudget)
+	m.mu.Unlock()
+	stale := call[jobs.Snapshot](t, m, "exec.poll", pollArgs(unread, "0", 0, "completion"))
+	if !stale.OutputExpired || stale.NextCursor != "6" || stale.Status != jobs.Exited {
+		t.Fatalf("unread expired output = %+v", stale)
+	}
+}
+
+func TestCompletedLogsEvictOldestUnderBudgetPressure(t *testing.T) {
+	store := &testStore{command: func(_, _ string, argv []string) *exec.Cmd {
+		return exec.Command("/bin/sh", "-c", argv[2])
+	}}
+	m := newManager(store)
+	defer m.Close()
+	first := call[jobs.Snapshot](t, m, "exec.start", map[string]any{"instance": "run", "command": "printf first"})
+	m.active.Wait()
+	last := call[jobs.Snapshot](t, m, "exec.start", map[string]any{"instance": "run", "command": "printf last"})
+	m.active.Wait()
+
+	m.mu.Lock()
+	lastJob := m.jobs[last.JobID]
+	lastJob.mu.Lock()
+	budget := cap(lastJob.logs.data)
+	lastJob.mu.Unlock()
+	m.pruneLogs(time.Now(), budget)
+	bytes := m.completedLogBytes
+	m.mu.Unlock()
+
+	if bytes != budget {
+		t.Fatalf("terminal log memory = %d, want %d", bytes, budget)
+	}
+	if expired := finishJob(t, m, first, "0"); !expired.OutputExpired || expired.NextCursor != "5" {
+		t.Fatalf("oldest job = %+v", expired)
+	}
+	if retained := finishJob(t, m, last, "0"); retained.OutputExpired || retained.Output != "last" {
+		t.Fatalf("newest job = %+v", retained)
+	}
+}

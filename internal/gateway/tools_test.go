@@ -511,6 +511,8 @@ func TestJobToolsPollErrors(t *testing.T) {
 				s.Executor = "local"
 			case "unconfirmed":
 				s.Status, s.PollError = "", warning
+			case "expired":
+				s.Status, s.OutputEOF, s.OutputExpired, s.Truncated, s.NextCursor = "exited", true, true, true, "4"
 			default:
 				t.Errorf("unexpected poll request for %q", p.JobID)
 			}
@@ -534,6 +536,10 @@ func TestJobToolsPollErrors(t *testing.T) {
 	}
 	if stalePolls.Load() != 1 || laterPolls.Load() != 2 {
 		t.Errorf("unexpected poll counts: stale=%d, later=%d", stalePolls.Load(), laterPolls.Load())
+	}
+	expired := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/expired"})
+	if !expired.OutputExpired || !expired.OutputEOF || !expired.Truncated || expired.NextCursor != "4" {
+		t.Fatalf("expired output metadata = %+v", expired)
 	}
 	assertToolError(t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/unknown"}, warning)
 	assertToolError(t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/wrong-executor"}, "invalid job snapshot")

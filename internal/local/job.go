@@ -34,6 +34,8 @@ type job struct {
 	cancelRequested bool
 	logs            logRing
 	outputEOF       bool
+	outputExpired   bool
+	finalPageAt     time.Time
 }
 
 func startJob(instance string, cmd *exec.Cmd, release func()) (*job, error) {
@@ -142,7 +144,7 @@ func (j *job) stop(reason string) jobs.Snapshot {
 func (j *job) summary() jobs.Snapshot {
 	return jobs.Snapshot{
 		Instance: j.instance, Executor: j.executor, JobID: j.id, Status: j.status, ExitCode: j.exitCode,
-		NextCursor: "0", OutputEOF: j.outputEOF && j.logs.end == 0,
+		NextCursor: "0", OutputEOF: j.outputEOF && j.logs.end == 0, OutputExpired: j.outputExpired,
 		CancelRequested: j.cancelRequested, SubmittedAt: j.startedAt, StartedAt: &j.startedAt, FinishedAt: j.finishedAt,
 	}
 }
@@ -183,6 +185,9 @@ func (j *job) poll(ctx context.Context, cursor uint64, wait time.Duration, compl
 			output, end, truncated := j.logs.read(cursor)
 			s.Output, s.NextCursor, s.Truncated = output, strconv.FormatUint(end, 10), truncated
 			s.OutputEOF = j.outputEOF && end == j.logs.end
+			if terminal && s.OutputEOF && len(j.logs.data) > 0 && j.finalPageAt.IsZero() {
+				j.finalPageAt = time.Now()
+			}
 			j.mu.Unlock()
 			return s, nil
 		}

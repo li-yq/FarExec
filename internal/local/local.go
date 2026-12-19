@@ -32,16 +32,29 @@ type Backend struct {
 	jobs   map[string]*job
 	order  []*job
 	active sync.WaitGroup
+
+	completedLogs     []*job
+	completedLogBytes int
+	stopLogCleanup    chan struct{}
+	logCleanupDone    chan struct{}
 }
 
 func New(store commandStore) *Backend {
-	return &Backend{store: store, jobs: make(map[string]*job)}
+	m := &Backend{
+		store: store, jobs: make(map[string]*job),
+		stopLogCleanup: make(chan struct{}), logCleanupDone: make(chan struct{}),
+	}
+	go m.reapLogs()
+	return m
 }
 
 // Close stops and reaps jobs and waits for their log streams and locks to close.
 func (m *Backend) Close() {
 	m.mu.Lock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		close(m.stopLogCleanup)
+	}
 	order := m.order
 	m.mu.Unlock()
 
@@ -49,6 +62,7 @@ func (m *Backend) Close() {
 		j.stop(jobs.Cancelled)
 	}
 	m.active.Wait()
+	<-m.logCleanupDone
 }
 
 func (m *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot, error) {
@@ -102,6 +116,7 @@ func (m *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	go func() {
 		defer m.active.Done()
 		j.run(timeout)
+		m.keepCompletedLog(j)
 	}()
 	if closed {
 		return jobs.Snapshot{}, errClosed
