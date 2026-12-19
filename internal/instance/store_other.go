@@ -19,7 +19,9 @@ func (s *Store) JobInstanceDir(string, bool) (string, error) { return "", errUns
 
 func (s *Store) JobInstances() ([]string, error) { return nil, errUnsupported }
 
-func (s *Store) change(string, *string) (record, error) { return record{}, errUnsupported }
+func (s *Store) change(string, *string, ArchiveCheck) (record, error) {
+	return record{}, errUnsupported
+}
 
 func (s *Store) Command(string, string, []string) (*exec.Cmd, func(), error) {
 	return nil, nil, errUnsupported

@@ -32,10 +32,11 @@ type Backend struct {
 	cfg                               instance.ExecutorConfig
 	name, executable, configPath, uid string
 
-	mu      sync.Mutex
-	refresh map[jobKey]*refreshEntry
-	pending []record
-	worker  bool
+	mu           sync.Mutex
+	refresh      map[jobKey]*refreshEntry
+	pending      []record
+	worker       bool
+	archiveProbe bool // Require complete scheduler output before inferring absence.
 }
 
 var _ jobs.Backend = (*Backend)(nil)
@@ -96,6 +97,11 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 		return jobs.Snapshot{}, err
 	}
 
+	release, err := b.store.BeginSubmission(p.Instance)
+	if err != nil {
+		return jobs.Snapshot{}, storageError(err)
+	}
+	defer release()
 	now := time.Now()
 	id := jobDay(now) + "-" + strings.ToLower(rand.Text())
 	r := record{

@@ -385,7 +385,29 @@ func (s *Store) listInstances() ([]record, error) {
 	return records, nil
 }
 
-func (s *Store) change(name string, description *string) (record, error) {
+// BeginSubmission protects publication of the intent and receipt across RPC processes.
+func (s *Store) BeginSubmission(name string) (func(), error) {
+	dir, err := s.openInstance(name)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	active, err := lock(dir, activityLock, 0, unix.LOCK_SH)
+	if err != nil {
+		return nil, err
+	}
+	m, err := readMetadata(dir)
+	if err != nil || m.Archived {
+		active.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errArchived
+	}
+	return func() { active.Close() }, nil
+}
+
+func (s *Store) change(name string, description *string, check ArchiveCheck) (record, error) {
 	dir, err := s.openInstance(name)
 	if err != nil {
 		return record{}, err
@@ -396,7 +418,44 @@ func (s *Store) change(name string, description *string) (record, error) {
 		if err != nil {
 			return record{}, err
 		}
-		defer active.Close()
+		m, err := readMetadata(dir)
+		if err != nil || m.Archived {
+			active.Close()
+			return s.record(name, m), err
+		}
+		if check != nil {
+			active.Close()
+			recheck, err := check(name)
+			if err != nil {
+				return record{}, err
+			}
+			active, err = lock(dir, activityLock, 0, unix.LOCK_EX|unix.LOCK_NB)
+			if err != nil {
+				return record{}, err
+			}
+			defer active.Close()
+			if err := recheck(); err != nil {
+				return record{}, err
+			}
+		} else {
+			defer active.Close()
+			// An unconfigured caller cannot attest to persistent executor activity.
+			jobsDir, err := openAt(dir, jobsName, unix.O_RDONLY|unix.O_DIRECTORY)
+			if err == nil {
+				defer jobsDir.Close()
+				entries, err := jobsDir.ReadDir(-1)
+				if err != nil {
+					return record{}, errBusy
+				}
+				for _, entry := range entries {
+					if entry.IsDir() {
+						return record{}, errBusy
+					}
+				}
+			} else if !errors.Is(err, unix.ENOENT) {
+				return record{}, errBusy
+			}
+		}
 	}
 	guard, err := lock(dir, metadataLock, 0, unix.LOCK_EX)
 	if err != nil {

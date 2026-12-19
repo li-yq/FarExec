@@ -35,3 +35,7 @@ func (*Backend) Cancel(context.Context, jobs.JobParams) (jobs.Snapshot, error) {
 func (*Backend) List(context.Context, jobs.ListQuery) ([]jobs.Snapshot, error) {
 	return nil, errUnsupported
 }
+
+func ArchiveCheck(context.Context, *instance.Store) instance.ArchiveCheck {
+	return func(string) (func() error, error) { return nil, errUnsupported }
+}

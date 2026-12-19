@@ -159,7 +159,7 @@ cpus = { default = 1, min = 1, max = 8 }
 
 Slurm 作业目录使用 `<instances.root>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
 
-Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。归档实例前请先确认没有在途提交、排队或运行中的 Slurm 作业。
+Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。登录节点和计算节点之间的共享文件系统需要支持跨节点的 `flock` 互斥和原子重命名。升级时请先退出仍在使用旧版提交流程的 Executor。
 
 默认隔离适用于 local 和 Slurm。站点可通过 `[isolation].command` 提供 bwrap 命令及基础参数，控制 rootfs、环境变量、网络等行为。完整示例及 Slurm 参数边界见 [设计文档](DESIGN.md)。
 
@@ -216,4 +216,8 @@ local_roots = ["/absolute/path/to/exchange"]
 
 ### 归档
 
-最后可调用 `remote_instance_archive(target="remote://demo@dev")`。运行中的命令或写入会阻止归档。归档后仍可读取和导出，不能再提交命令、写入、编辑或导入。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
+最后可调用 `remote_instance_archive(target="remote://demo@dev")`。归档为不可逆的只读封存，重复调用成功。运行中的命令、文件写入、传入和 Slurm 提交会阻止归档。归档后仍可读取和导出，不能再提交命令、写入、编辑或导入。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
+
+归档会检查实例下各执行器的持久活动记录，包括已从配置中移除的执行器。排队、运行或正在取消的作业会阻止归档。调度器查询失败、作业身份不明确或检查期间新增活动时，请稍后重试。归档不会自动取消作业或等待作业结束。
+
+如果 `squeue` 和 `sacct` 均成功查询且未找到对应作业，距离提交和最近一次状态确认都已满 5 分钟后，允许归档。此时保留历史记录，不推断提交是否成功。该规则依赖站点能够完整返回当前用户的作业及 Comment。归档前请确认站点查询范围和记账延迟适合这一规则。

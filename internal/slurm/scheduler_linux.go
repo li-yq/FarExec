@@ -171,16 +171,21 @@ func parseSlurmTime(s string) *time.Time {
 	return &t
 }
 
-func readRows(data, cluster string, accounting bool) []schedulerRow {
+func readRows(data, cluster string, accounting, strict bool) ([]schedulerRow, error) {
 	if strings.EqualFold(cluster, "all") {
 		cluster = ""
 	}
 	var rows []schedulerRow
 	for line := range strings.SplitSeq(data, "\n") {
 		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
 		if heading, ok := strings.CutPrefix(strings.ToLower(line), "cluster:"); ok {
 			if name := strings.TrimSpace(heading); validNamedCluster(name) {
 				cluster = strings.TrimSpace(line[len("cluster:"):])
+			} else if strict {
+				return nil, errUnconfirmed
 			}
 			continue
 		}
@@ -189,7 +194,13 @@ func readRows(data, cluster string, accounting bool) []schedulerRow {
 		if accounting {
 			fields = 8
 		}
+		if strict && (len(f) != fields || strings.TrimSpace(f[1]) == "") {
+			return nil, errUnconfirmed
+		}
 		if len(f) != fields || !validNativeID.MatchString(strings.TrimSpace(f[0])) {
+			if strict && (!strings.ContainsAny(f[0], "_+.") || strings.Contains(line, "farexec-")) {
+				return nil, errUnconfirmed
+			}
 			// Also skip array/heterogeneous allocations and individual steps.
 			continue
 		}
@@ -200,6 +211,9 @@ func readRows(data, cluster string, accounting bool) []schedulerRow {
 		if accounting {
 			row.exit, row.comment, row.cluster = f[2], f[3], f[4]
 			if !validNamedCluster(row.cluster) {
+				if strict {
+					return nil, errUnconfirmed
+				}
 				continue
 			}
 			row.submitted, row.started, row.finished = parseSlurmTime(f[5]), parseSlurmTime(f[6]), parseSlurmTime(f[7])
@@ -208,7 +222,7 @@ func readRows(data, cluster string, accounting bool) []schedulerRow {
 		}
 		rows = append(rows, row)
 	}
-	return rows
+	return rows, nil
 }
 
 func (b *Backend) queue(ctx context.Context, cluster string) ([]schedulerRow, error) {
@@ -222,7 +236,7 @@ func (b *Backend) queue(ctx context.Context, cluster string) ([]schedulerRow, er
 	if err != nil {
 		return nil, schedulerFailure(argv[0], started, err)
 	}
-	return readRows(out, cluster, false), nil
+	return readRows(out, cluster, false, b.archiveProbe)
 }
 
 func (b *Backend) accounting(ctx context.Context, cluster string, from time.Time, ids []string) ([]schedulerRow, error) {
@@ -242,7 +256,7 @@ func (b *Backend) accounting(ctx context.Context, cluster string, from time.Time
 	if err != nil {
 		return nil, schedulerFailure(argv[0], started, err)
 	}
-	return readRows(out, cluster, true), nil
+	return readRows(out, cluster, true, b.archiveProbe)
 }
 
 func matches(r record, row schedulerRow) bool {

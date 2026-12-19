@@ -96,7 +96,7 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 			if store == nil {
 				return nil, rpc.ErrMethodNotFound
 			}
-			result, err := store.Handle(method, params)
+			result, err := store.HandleWithArchiveCheck(method, params, slurm.ArchiveCheck(ctx, store))
 			if err != nil {
 				return nil, rpc.PublicError(err.Error())
 			}

@@ -119,11 +119,24 @@ type batchResult struct {
 
 func (b *Backend) queryBatch(ctx context.Context, pending []record) batchResult {
 	observedAt := time.Now()
+	perJob := b.observe(ctx, pending)
+	result := batchResult{errors: make(map[jobKey]error), status: make(map[jobKey]string)}
+	for _, r := range pending {
+		err := perJob[r.key()].err
+		if err == nil {
+			result.status[r.key()], err = b.applyObservation(ctx, r, observedAt, perJob[r.key()])
+		}
+		result.errors[r.key()] = err
+	}
+	return result
+}
+
+func (b *Backend) observe(ctx context.Context, pending []record) map[jobKey]*observations {
 	groups := make(map[string][]record)
 	perJob := make(map[jobKey]*observations)
 	for _, r := range pending {
 		perJob[r.key()] = &observations{}
-		if r.NativeID == "" && len(r.SubmissionClusters) != 0 {
+		if r.Cluster == "" && len(r.SubmissionClusters) != 0 {
 			seen := make(map[string]bool)
 			for _, cluster := range r.SubmissionClusters {
 				if !seen[cluster] {
@@ -139,15 +152,7 @@ func (b *Backend) queryBatch(ctx context.Context, pending []record) batchResult 
 		b.queryGroup(ctx, cluster, group, perJob)
 	}
 
-	result := batchResult{errors: make(map[jobKey]error), status: make(map[jobKey]string)}
-	for _, r := range pending {
-		err := perJob[r.key()].err
-		if err == nil {
-			result.status[r.key()], err = b.applyObservation(ctx, r, observedAt, perJob[r.key()])
-		}
-		result.errors[r.key()] = err
-	}
-	return result
+	return perJob
 }
 
 func (b *Backend) queryGroup(ctx context.Context, cluster string, group []record, perJob map[jobKey]*observations) {
@@ -162,6 +167,9 @@ func (b *Backend) queryGroup(ctx context.Context, cluster string, group []record
 	for _, r := range group {
 		obs := perJob[r.key()]
 		matching := matchingRows(r, queueRows)
+		if b.archiveProbe && conflictingIdentity(r, queueRows) {
+			obs.err = errIdentity
+		}
 		if strings.EqualFold(cluster, "all") {
 			for _, row := range matching {
 				if row.cluster == "" {
@@ -209,6 +217,9 @@ func (b *Backend) queryAccountingGroup(ctx context.Context, cluster string, grou
 		if err != nil {
 			obs.err = err
 		} else {
+			if b.archiveProbe && conflictingIdentity(r, rows) {
+				obs.err = errIdentity
+			}
 			obs.accounting = append(obs.accounting, matchingRows(r, rows)...)
 		}
 	}

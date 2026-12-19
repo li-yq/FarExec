@@ -41,7 +41,15 @@ func validName(name string) bool {
 	return err == nil && u.Instance == name && u.Remote == "instance" && u.Path == ""
 }
 
+// ArchiveCheck verifies persistent jobs without holding the activity lock.
+// Its returned function rechecks local storage only, under the exclusive lock.
+type ArchiveCheck func(name string) (recheck func() error, err error)
+
 func (s *Store) Handle(method string, params json.RawMessage) (any, error) {
+	return s.HandleWithArchiveCheck(method, params, nil)
+}
+
+func (s *Store) HandleWithArchiveCheck(method string, params json.RawMessage, check ArchiveCheck) (any, error) {
 	switch method {
 	case "instance.create":
 		var p struct {
@@ -71,7 +79,7 @@ func (s *Store) Handle(method string, params json.RawMessage) (any, error) {
 		if p.Description == nil {
 			return nil, errors.New("description is required")
 		}
-		return s.change(p.Instance, p.Description)
+		return s.change(p.Instance, p.Description, nil)
 	case "instance.archive":
 		var p struct {
 			Instance string `json:"instance"`
@@ -79,7 +87,7 @@ func (s *Store) Handle(method string, params json.RawMessage) (any, error) {
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return s.change(p.Instance, nil)
+		return s.change(p.Instance, nil, check)
 	default:
 		return nil, rpc.ErrMethodNotFound
 	}
