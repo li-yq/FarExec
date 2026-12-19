@@ -70,3 +70,37 @@ func TestLoadPollingSettings(t *testing.T) {
 		t.Fatalf("unexpected wait settings: %+v timeout=%v err=%v", cfg, timeout, err)
 	}
 }
+
+func TestSocketConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.toml")
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("fixture-credential\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		config string
+		valid  bool
+	}{
+		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123'\ntoken_file = './token'", true},
+		{"transport = 'socket'\nurl = 'unix:///private/farexec.sock'", true},
+		{"transport = 'socket'\nurl = 'unix:///private/farexec.sock'\nescape = ''", false},
+		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123'\ncommand = []", false},
+		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123'\ntoken = 'fixture-credential'\ntoken_file = './token'", false},
+		{"transport = 'socket'\nurl = 'http://user:fixture-credential@127.0.0.1:8123'", false},
+		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123/api'", false},
+		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123'\ntoken = ''", false},
+		{"command = ['farexec']\nescape = 'none'\nurl = 'http://127.0.0.1:8123'", false},
+	} {
+		if err := os.WriteFile(path, []byte("[remotes.alpha]\n"+test.config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := loadConfig(path)
+		if test.valid {
+			if err != nil || cfg.Remotes["alpha"].socket == nil {
+				t.Fatalf("valid socket configuration rejected: %v", err)
+			}
+		} else if err == nil || strings.Contains(err.Error(), "fixture-credential") {
+			t.Fatalf("expected redacted configuration error: %v", err)
+		}
+	}
+}
