@@ -48,33 +48,9 @@ func ServeWithInputDone(ctx context.Context, r io.Reader, w io.Writer, handler f
 				if serveCtx.Err() != nil {
 					return
 				}
-				resp := response{Version: version, ID: req.ID, Error: problem}
-				if problem == nil {
-					result, err := handler(serveCtx, *req.Method, req.Params)
-					if req.ID == nil { // Notification.
-						return
-					}
-					var public PublicError
-					switch {
-					case err == nil:
-						resp.Result = &result
-					case errors.Is(err, ErrMethodNotFound):
-						resp.Error = &responseError{codeMethodNotFound, "Method not found"}
-					case errors.As(err, &public):
-						resp.Error = &responseError{codePublicError, public.Error()}
-					default:
-						resp.Error = &responseError{codeInternalError, "Internal error"}
-					}
-				}
-				line, err := encodeLine(resp)
-				if err != nil && (resp.Result != nil || resp.Error != nil && resp.Error.Code == codePublicError) {
-					if err == errLineTooLong && resp.Result != nil {
-						resp.Error = &responseError{codeResponseTooBig, "Response exceeds 4 MiB"}
-					} else {
-						resp.Error = &responseError{codeInternalError, "Internal error"}
-					}
-					resp.Result = nil
-					line, err = encodeLine(resp)
+				line, err := respond(serveCtx, req, problem, handler)
+				if line == nil && err == nil {
+					return
 				}
 				if err != nil {
 					stop(err)
@@ -123,4 +99,47 @@ func decodeRequest(line []byte) (request, *responseError) {
 		return req, &responseError{codeInvalidParams, "Invalid params"}
 	}
 	return req, nil
+}
+
+type Handler func(context.Context, string, json.RawMessage) (any, error)
+
+// ServeMessage handles exactly one JSON-RPC message.
+func ServeMessage(ctx context.Context, body []byte, handler Handler) ([]byte, error) {
+	if len(body) > MaxMessageSize {
+		return nil, ErrRequestTooLarge
+	}
+	req, problem := decodeRequest(body)
+	return respond(ctx, req, problem, handler)
+}
+
+func respond(ctx context.Context, req request, problem *responseError, handler Handler) ([]byte, error) {
+	resp := response{Version: version, ID: req.ID, Error: problem}
+	if problem == nil {
+		result, err := handler(ctx, *req.Method, req.Params)
+		if req.ID == nil { // Notification.
+			return nil, nil
+		}
+		var public PublicError
+		switch {
+		case err == nil:
+			resp.Result = &result
+		case errors.Is(err, ErrMethodNotFound):
+			resp.Error = &responseError{codeMethodNotFound, "Method not found"}
+		case errors.As(err, &public):
+			resp.Error = &responseError{codePublicError, public.Error()}
+		default:
+			resp.Error = &responseError{codeInternalError, "Internal error"}
+		}
+	}
+	line, err := encodeLine(resp)
+	if err != nil && (resp.Result != nil || resp.Error != nil && resp.Error.Code == codePublicError) {
+		if err == errLineTooLong && resp.Result != nil {
+			resp.Error = &responseError{codeResponseTooBig, "Response exceeds 4 MiB"}
+		} else {
+			resp.Error = &responseError{codeInternalError, "Internal error"}
+		}
+		resp.Result = nil
+		line, err = encodeLine(resp)
+	}
+	return line, err
 }

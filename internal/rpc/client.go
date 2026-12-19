@@ -97,15 +97,6 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(params)
-	if err != nil {
-		return errEncode
-	}
-	if string(encoded) == "null" {
-		encoded = nil
-	} else if !structured(encoded) {
-		return errors.New("rpc: params must be an object or array")
-	}
 
 	replies := make(chan callReply, 1)
 	c.mu.Lock()
@@ -123,18 +114,11 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 		c.mu.Unlock()
 	}()
 
-	line, err := encodeLine(request{
-		Version: version,
-		ID:      strconv.AppendUint(nil, id, 10),
-		Method:  &method,
-		Params:  encoded,
-	})
-	if err == errLineTooLong {
-		return ErrRequestTooLarge
-	}
+	line, err := encodeRequest(id, method, params)
 	if err != nil {
 		return err
 	}
+
 	call := &outgoingCall{ctx: ctx, line: line}
 	select {
 	case <-ctx.Done():
@@ -162,13 +146,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 		}
 	}
 
-	if reply.err != nil {
-		return reply.err
-	}
-	if result != nil && json.Unmarshal(reply.result, result) != nil {
-		return &CallError{Stage: "decoding response", MayHaveRun: true, Err: errors.New("rpc: cannot decode result")}
-	}
-	return nil
+	return decodeResult(reply, result)
 }
 
 func (c *Client) stop(err error) {
@@ -277,4 +255,32 @@ func decodeReply(line []byte) (uint64, callReply, error) {
 		return 0, reply, nil
 	}
 	return id, reply, nil
+}
+
+func encodeRequest(id uint64, method string, params any) ([]byte, error) {
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		return nil, errEncode
+	}
+	if string(encoded) == "null" {
+		encoded = nil
+	} else if !structured(encoded) {
+		return nil, errors.New("rpc: params must be an object or array")
+	}
+
+	line, err := encodeLine(request{Version: version, ID: strconv.AppendUint(nil, id, 10), Method: &method, Params: encoded})
+	if err == errLineTooLong {
+		return nil, ErrRequestTooLarge
+	}
+	return line, err
+}
+
+func decodeResult(reply callReply, result any) error {
+	if reply.err != nil {
+		return reply.err
+	}
+	if result != nil && json.Unmarshal(reply.result, result) != nil {
+		return &CallError{Stage: "decoding response", MayHaveRun: true, Err: errors.New("rpc: cannot decode result")}
+	}
+	return nil
 }

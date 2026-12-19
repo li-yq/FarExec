@@ -11,7 +11,7 @@ import (
 
 const (
 	version = "2.0"
-	maxLine = 4 << 20 // Encoded JSON bytes, excluding the line ending.
+	maxLine = MaxMessageSize
 
 	codeParseError     = -32700
 	codeInvalidRequest = -32600
@@ -36,6 +36,9 @@ var (
 	errRead        = errors.New("rpc: read failed")
 	errWrite       = errors.New("rpc: write failed")
 )
+
+// MaxMessageSize excludes the framing newline.
+const MaxMessageSize = 4 << 20
 
 type request struct {
 	Version string          `json:"jsonrpc"`
