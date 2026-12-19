@@ -1,6 +1,6 @@
 # FarExec
 
-FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 和 Slurm 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。
+FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。Gateway 支持本地命令、SSH stdio，以及通过 TCP 或 Unix socket 访问共享 Executor。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 和 Slurm 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。
 
 ## 构建与测试
 
@@ -59,7 +59,7 @@ escape = "posix"
 description = "远端测试"
 ```
 
-每个远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
+使用 command transport 的远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
 普通 RPC 和作业提交默认继承调用方期限。未设期限时，Gateway 等待响应、取消或连接断开。可在 Gateway 配置的 `[rpc]` 中分别设置 `request_timeout_ms` 和 `submit_timeout_ms`，两者独立生效，显式值须为正整数。使用 SSH 时可通过 SSH 配置设定连接超时和保活。收到提交结果未知的错误后，先用 `remote_jobs` 核实，再决定是否重新提交。
 
@@ -82,6 +82,36 @@ restrict,command="/absolute/path/to/farexec wrapper --config /absolute/path/to/e
 ```
 
 Gateway 使用上例的 `ssh -T alpha farexec` 和 `escape = "posix"`。`wrapper` 从 `SSH_ORIGINAL_COMMAND` 读取参数，直接运行 `rpc`、`pull` 或 `push`，保留文件路径中的空格和引号。也可以用 `farexec version` 查询版本。`--config` 由服务端的强制命令指定。部署时应确保受限作业无法改写二进制和配置文件。
+
+## 使用共享 Executor Server
+
+同一份 `executor.toml` 可以用于 `farexec rpc` 或 `farexec server`。Server 在前台运行，每次显式指定一个监听地址。
+
+```sh
+farexec server --config ./executor.toml --listen unix:///absolute/private/farexec.sock
+farexec server --config ./executor.toml --listen http://127.0.0.1:8180 --token-file ./server.token
+```
+
+Unix socket 的父目录须已存在。Server 创建权限为 `0600` 的 socket，退出时移除自己创建的路径。若进程崩溃后路径仍在，确认旧 Server 已退出再清理。TCP 也允许显式监听非回环地址。
+
+在 Gateway 的 `config.toml` 中将对应远端设为 `socket`。command 和 socket 远端可在同一个 Gateway 中使用，也可以互相传输文件。
+
+```toml
+[remotes.alpha]
+transport = "socket"
+url = "unix:///absolute/private/farexec.sock"
+
+[remotes.beta]
+transport = "socket"
+url = "http://127.0.0.1:8180"
+token_file = "./server.token"
+```
+
+TCP 和 Unix socket 均可选 Bearer 认证。Server 使用 `--token-file` 或 `--token`，两者互斥。Gateway 使用 `token_file` 或 `token`。Server 命令行的相对文件路径从当前目录解析，Gateway 的相对令牌路径从 TOML 所在目录解析。令牌文件可避免将令牌放进进程参数。
+
+未配置令牌时，Server 会告警，任何能连到该地址的客户端均可执行命令、访问工作区以及查询和取消作业。TCP 使用明文 HTTP，令牌和数据均以明文传输。跨主机部署可通过 SSH 转发或可信的私有网络访问。
+
+Server 上的多个 Gateway 共享实例、local 作业和 Slurm 查询缓存。退出某个 Gateway 不会终止 Server 上的 local 作业。Server 退出会清理 local 作业和在途文件传输，Slurm 作业仍由调度器管理。
 
 ## 在本机运行隔离作业
 
@@ -116,9 +146,9 @@ type = "local"
 | `remote_poll` | `{"job":"<job>","cursor":"<cursor>","wait_for":"completion","yield_time_ms":5000}` |
 | `remote_cancel` | `{"job":"<job>"}`（仅在希望中止任务时调用） |
 
-`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `remote_exec` 和 `remote_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。local 作业和日志只在原 RPC 连接上可查。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
+`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `remote_exec` 和 `remote_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。command 模式下，local 作业和日志只在原 RPC 连接上可查。socket 模式下，能访问同一 Server 的客户端均可查询和取消 local 作业，断线后作业继续运行。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
 
-查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。作业结束后，从返回最后一页起约 1 分钟回收剩余日志，未读完的日志最多保留 30 分钟。每个 local 执行器在每条连接上最多为已完成作业保留 16 MiB 日志，超过时先回收已读完的日志，同类按完成顺序回收。每个 local 执行器在每条连接上最多保留最近完成的 4096 条摘要，淘汰摘要也会释放对应日志。摘要保留期间，轮询仍会返回作业状态和退出码，`output_expired=true` 表示日志已回收。需要完整或长期保存的日志请写入工作区。
+查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。作业结束后，从返回最后一页起约 1 分钟回收剩余日志，未读完的日志最多保留 30 分钟。每个 local 执行器在所属 RPC 连接或共享 Server 上最多为已完成作业保留 16 MiB 日志，超过时先回收已读完的日志，同类按完成顺序回收。每个 local 执行器在所属 RPC 连接或共享 Server 上最多保留最近完成的 4096 条摘要，淘汰摘要也会释放对应日志。摘要保留期间，轮询仍会返回作业状态和退出码，`output_expired=true` 表示日志已回收。需要完整或长期保存的日志请写入工作区。
 
 作业结束后可以在 Executor 所在主机上直接查看持久文件。此命令继承标准流并返回程序退出码，不创建作业记录。
 
