@@ -520,3 +520,31 @@ func TestTransferExtraFilesOwnership(t *testing.T) {
 	assertClosed(t, "closed pull", f1)
 	assertClosed(t, "closed push", f2)
 }
+
+func TestTransferEvictionKeepsActiveAndCursor(t *testing.T) {
+	m := New()
+	add := func(status string) *job {
+		j := &job{index: len(m.order), snapshot: Snapshot{Job: strconv.Itoa(len(m.order)), Status: status}}
+		m.order = append(m.order, j)
+		m.jobs[j.snapshot.Job] = j
+		return j
+	}
+	active := add(running)
+	old := add(succeeded)
+	m.complete(old)
+	anchor := add(succeeded)
+	m.complete(anchor)
+	for range maxCompletedTransfers - 1 {
+		m.complete(add(succeeded))
+	}
+	if len(m.jobs) != maxCompletedTransfers+1 || m.jobs[active.snapshot.Job] != active || m.jobs[old.snapshot.Job] != nil {
+		t.Fatal("incorrect retention")
+	}
+	page, _, err := m.List("", 1, anchor.snapshot.Job+"|")
+	if err != nil || len(page) != 1 || page[0].Job != active.snapshot.Job {
+		t.Fatalf("page after eviction: %+v %v", page, err)
+	}
+	if _, _, err := m.List("", 1, old.snapshot.Job+"|"); err == nil {
+		t.Fatal("expired cursor accepted")
+	}
+}

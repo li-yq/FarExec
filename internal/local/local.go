@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"math"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type Backend struct {
 	order  []*job
 	active sync.WaitGroup
 
+	completed         []*job
 	completedLogs     []*job
 	completedLogBytes int
 	stopLogCleanup    chan struct{}
@@ -55,7 +57,7 @@ func (m *Backend) Close() {
 		m.closed = true
 		close(m.stopLogCleanup)
 	}
-	order := m.order
+	order := slices.Clone(m.order)
 	m.mu.Unlock()
 
 	for _, j := range order {
@@ -116,7 +118,7 @@ func (m *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	go func() {
 		defer m.active.Done()
 		j.run(timeout)
-		m.keepCompletedLog(j)
+		m.complete(j)
 	}()
 	if closed {
 		return jobs.Snapshot{}, errClosed
@@ -186,7 +188,7 @@ func (m *Backend) Cancel(_ context.Context, p jobs.JobParams) (jobs.Snapshot, er
 
 func (m *Backend) List(ctx context.Context, query jobs.ListQuery) ([]jobs.Snapshot, error) {
 	m.mu.Lock()
-	order := m.order
+	order := slices.Clone(m.order)
 	m.mu.Unlock()
 
 	var result []jobs.Snapshot

@@ -219,6 +219,8 @@ func TestLocalStopAndReap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
 		return j.cmd.Process.Pid
 	}
 	assertReaped := func(pid int) {
@@ -482,5 +484,33 @@ func TestCompletedLogsEvictOldestUnderBudgetPressure(t *testing.T) {
 	}
 	if retained := finishJob(t, m, last, "0"); retained.OutputExpired || retained.Output != "last" {
 		t.Fatalf("newest job = %+v", retained)
+	}
+}
+
+func TestCompletionRetentionAndDeliveredPriority(t *testing.T) {
+	m := &Backend{jobs: make(map[string]*job)}
+	now := time.Now()
+	add := func(text string, delivered bool) *job {
+		j := &job{id: fmt.Sprint(len(m.order)), finishedAt: &now, status: jobs.Exited, outputEOF: true, cmd: exec.Command("true"), release: func() {}}
+		j.logs.write([]byte(text))
+		if delivered {
+			j.finalPageAt = now
+		}
+		m.jobs[j.id] = j
+		m.order = append(m.order, j)
+		m.complete(j)
+		return j
+	}
+	unread := add("unread", false)
+	read := add("read", true)
+	m.pruneLogs(now, cap(unread.logs.data))
+	if !read.outputExpired || unread.outputExpired || unread.cmd != nil || unread.release != nil {
+		t.Fatal("retention priority or runtime cleanup")
+	}
+	for range maxCompletedJobs - 1 {
+		add("", false)
+	}
+	if m.completedLogBytes != 0 || len(m.completedLogs) != 0 || len(m.order) != maxCompletedJobs || m.jobs[unread.id] != nil || m.jobs[read.id] != read {
+		t.Fatal("incorrect summary or log eviction")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +18,9 @@ const (
 	failed    = "failed"
 	cancelled = "cancelled"
 
-	defaultListLimit = 50
-	maxListLimit     = 100
+	maxCompletedTransfers = 1024
+	defaultListLimit      = 50
+	maxListLimit          = 100
 )
 
 var errClosed = errors.New("transfer manager is closed")
@@ -34,12 +36,13 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	prefix string
-	mu     sync.Mutex
-	closed bool
-	jobs   map[string]*job
-	order  []*job
-	active sync.WaitGroup
+	prefix    string
+	mu        sync.Mutex
+	closed    bool
+	jobs      map[string]*job
+	order     []*job
+	completed []*job
+	active    sync.WaitGroup
 }
 
 func New() *Manager {
@@ -107,6 +110,9 @@ func (m *Manager) submit(pull, push *exec.Cmd, yield time.Duration) (*job, error
 	go func() {
 		defer m.active.Done()
 		j.run(pull, push, stream)
+		if !closed {
+			m.complete(j)
+		}
 	}()
 	if closed {
 		return nil, errClosed
@@ -161,7 +167,7 @@ func (m *Manager) List(status string, limit int, cursor string) ([]Snapshot, str
 		return nil, "", errors.New("transfer list limit must be between 1 and 100")
 	}
 	m.mu.Lock()
-	jobs := m.order
+	jobs := slices.Clone(m.order)
 	if cursor != "" {
 		ref, filter, ok := strings.Cut(cursor, "|")
 		anchor := m.jobs[ref]
@@ -191,10 +197,28 @@ func (m *Manager) List(status string, limit int, cursor string) ([]Snapshot, str
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
-	jobs := m.order
+	jobs := slices.Clone(m.order)
 	m.mu.Unlock()
 	for _, j := range jobs {
 		j.cancel()
 	}
 	m.active.Wait()
+}
+
+// Keep submission order for paging, but retire in completion order.
+func (m *Manager) complete(j *job) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.completed = append(m.completed, j)
+	if len(m.completed) <= maxCompletedTransfers {
+		return
+	}
+	old := m.completed[0]
+	m.completed[0] = nil
+	m.completed = m.completed[1:]
+	delete(m.jobs, old.snapshot.Job)
+	m.order = slices.Delete(m.order, old.index, old.index+1)
+	for i := old.index; i < len(m.order); i++ {
+		m.order[i].index = i
+	}
 }
