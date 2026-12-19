@@ -307,8 +307,8 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 |---|---|---|
 | `yield_time_ms` | Agent 愿意为这次工具调用等待的时间 | 返回已知状态、作业引用和可用输出，保留任务 |
 | `poll_wait_ms` | 单个远端 `exec.poll` 最长等待时间 | 返回最新状态，Gateway 决定是否继续 |
-| `request_timeout_ms` | 普通 RPC 的通信预算，默认 15 秒 | 报告通信超时，作业状态可能仍需查询 |
-| `submit_timeout_ms` | `exec.start` 的 RPC 通信预算，默认 45 秒 | Slurm 提交默认最多等待 30 秒，回执保存另有最多 5 秒。RPC 超时后可查询作业列表 |
+| `request_timeout_ms` | 普通 RPC 的通信预算，默认继承调用方期限 | 报告通信超时，作业状态可能仍需查询 |
+| `submit_timeout_ms` | `exec.start` 的 RPC 通信预算，默认继承调用方期限 | Slurm 提交默认最多等待 30 秒，回执保存另有最多 5 秒。RPC 超时后可查询作业列表 |
 | `timeout_ms` | 任务本身的运行期限 | local 从进程启动起计时。首版 Slurm 收到此参数时拒绝提交 |
 | 调度器 walltime | 集群分配计算资源的使用期限 | 由站点固定、通过 `options` 暴露或采用集群默认值，不从 `timeout_ms` 换算 |
 

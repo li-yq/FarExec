@@ -33,11 +33,14 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 		return errors.New("target remote is not configured")
 	}
 	timeout := d.timeout
-	if method == "exec.start" && d.submitTimeout > 0 {
+	if method == "exec.start" {
 		timeout = d.submitTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	for attempt := 0; ; attempt++ {
 		client, err := d.conns.get(ctx, alias, remote)
 		if err != nil {

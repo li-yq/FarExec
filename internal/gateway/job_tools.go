@@ -286,7 +286,10 @@ func (d *discovery) pollUntil(ctx context.Context, deadline time.Time, remote st
 		deadline = ctxDeadline
 	}
 	// Reserve part of the RPC timeout for transport and response encoding.
-	maxWait := min(d.pollWait, d.timeout/2, maxExecutorPollWait)
+	maxWait := min(d.pollWait, maxExecutorPollWait)
+	if d.timeout > 0 {
+		maxWait = min(maxWait, d.timeout/2)
+	}
 	startCursor := "0"
 	if params.Cursor != nil && *params.Cursor != "" {
 		startCursor = *params.Cursor

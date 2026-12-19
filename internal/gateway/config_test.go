@@ -13,7 +13,7 @@ func TestLoadConfig(t *testing.T) {
 		name, input, wantError string
 		wantTimeout            time.Duration
 	}{
-		{name: "empty", wantTimeout: defaultRequestTimeout},
+		{name: "empty"},
 		{name: "posix", input: "[remotes.alpha]\ncommand = ['ssh', '-T', 'alpha', 'farexec']\nescape = 'posix'\n[rpc]\nrequest_timeout_ms = 25", wantTimeout: 25 * time.Millisecond},
 		{name: "escape required", input: "[remotes.alpha]\ncommand = ['farexec']", wantError: "escape"},
 		{name: "escape invalid", input: "[remotes.alpha]\ncommand = ['farexec']\nescape = 'shell'", wantError: "escape"},
@@ -33,7 +33,10 @@ local_roots = ["/data/\u0000"]`, wantError: "transfer.local_roots"},
 			if err := os.WriteFile(path, []byte(test.input), 0600); err != nil {
 				t.Fatal(err)
 			}
-			_, timeout, err := loadConfig(path)
+			cfg, timeout, err := loadConfig(path)
+			if cfg.submitTimeout != 0 {
+				t.Fatal("unexpected default submission timeout")
+			}
 			if test.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantError) {
 					t.Fatalf("expected %q error, got %v", test.wantError, err)
