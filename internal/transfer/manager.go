@@ -72,19 +72,28 @@ func (m *Manager) submit(pull, push *exec.Cmd, yield time.Duration) (*job, error
 	if pull == nil || push == nil || pull == push || pull.Process != nil || push.Process != nil {
 		return nil, errors.New("transfer requires two unstarted endpoint commands")
 	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return nil, errClosed
+	if err := m.reserve(); err != nil {
+		return nil, err
 	}
-	m.active.Add(1)
-	m.mu.Unlock()
-
 	stream, err := launch(pull, push)
 	if err != nil {
 		m.active.Done()
 		return nil, err
 	}
+	return m.run(func(j *job) { j.run(pull, push, stream) })
+}
+
+func (m *Manager) reserve() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errClosed
+	}
+	m.active.Add(1)
+	return nil
+}
+
+func (m *Manager) run(run func(*job)) (*job, error) {
 	j := &job{
 		snapshot: Snapshot{Status: running},
 		done:     make(chan struct{}),
@@ -109,7 +118,7 @@ func (m *Manager) submit(pull, push *exec.Cmd, yield time.Duration) (*job, error
 	}
 	go func() {
 		defer m.active.Done()
-		j.run(pull, push, stream)
+		run(j)
 		if !closed {
 			m.complete(j)
 		}

@@ -34,6 +34,9 @@ func (b *Backend) requestRefresh(r record) (<-chan struct{}, string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.lifetime.Err() != nil {
+		return nil, "Slurm executor is stopping"
+	}
 	entry := b.refresh[r.key()]
 	if entry == nil {
 		entry = &refreshEntry{}
@@ -45,7 +48,7 @@ func (b *Backend) requestRefresh(r record) (<-chan struct{}, string) {
 		b.pending = append(b.pending, r)
 		if !b.worker {
 			b.worker = true
-			go b.refreshWorker()
+			b.workers.Go(b.refreshWorker)
 		}
 	}
 	return entry.done, entry.message
@@ -78,7 +81,7 @@ func (b *Backend) refreshWorker() {
 		}
 		b.mu.Unlock()
 
-		ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, stop := context.WithTimeout(b.lifetime, 30*time.Second)
 		attempt := time.Now()
 		outcomes := b.queryBatch(ctx, pending)
 		stop()

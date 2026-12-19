@@ -30,8 +30,8 @@ func (s *Store) PullCommand(name, base string, files []string) (*exec.Cmd, func(
 	return s.transferCommand(name, base, argv, false)
 }
 
-// PushCommand prepares extraction under the workspace and holds the file writer
-// and activity locks. The caller releases them after use.
+// PushCommand prepares extraction under the workspace and holds the activity
+// lock. The caller releases it after use.
 func (s *Store) PushCommand(name, base string, overwrite bool) (*exec.Cmd, func(), error) {
 	if !absolutePath(base) {
 		return nil, nil, errors.New("target base must be an absolute sandbox directory")

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path"
 	"slices"
+	"time"
 
 	"farexec/internal/localtar"
 	"farexec/internal/resource"
@@ -69,6 +71,11 @@ func (d *discovery) startTransfer(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, zero, errors.New("source and target paths overlap in the same instance")
 	}
 
+	if d.remotes[source.Remote].socket != nil || d.remotes[target.Remote].socket != nil {
+		result, err := d.startSocketTransfer(ctx, source, target, input.Files, input.Overwrite, yield)
+		return nil, result, err
+	}
+
 	pull, err := d.transferCommand(source, input.Files, false, false)
 	if err != nil {
 		return nil, zero, fmt.Errorf("prepare transfer source: %w", err)
@@ -82,6 +89,38 @@ func (d *discovery) startTransfer(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	result, err := d.transfers.Start(ctx, pull, push, yield)
 	return nil, result, err
+}
+
+func (d *discovery) startSocketTransfer(ctx context.Context, source, target resource.URI, files []string, overwrite bool, yield time.Duration) (transfer.Snapshot, error) {
+	var pull transfer.Source
+	var push transfer.Target
+	var pullCmd, pushCmd *exec.Cmd
+	var err error
+	if socket := d.remotes[source.Remote].socket; socket != nil {
+		pull, err = socketPull(socket, pullRequest{Instance: source.Instance, Base: source.Path, Files: files})
+	} else {
+		pullCmd, err = d.transferCommand(source, files, false, false)
+		pull = func(ctx context.Context, w io.Writer) error { return transfer.PullCommand(ctx, pullCmd, w) }
+	}
+	if err != nil {
+		return transfer.Snapshot{}, fmt.Errorf("prepare transfer source: %w", err)
+	}
+	if socket := d.remotes[target.Remote].socket; socket != nil {
+		push = socketPush(socket, target.Instance, target.Path, overwrite)
+	} else {
+		pushCmd, err = d.transferCommand(target, files, true, overwrite)
+		push = func(ctx context.Context, r io.ReadCloser) error {
+			return transfer.PushCommand(ctx, pushCmd, r, func() { _ = r.Close() }, false)
+		}
+	}
+	if err != nil {
+		transfer.CloseCommand(pullCmd)
+		return transfer.Snapshot{}, fmt.Errorf("prepare transfer target: %w", err)
+	}
+	return d.transfers.StartStreams(ctx, pull, push, func() {
+		transfer.CloseCommand(pullCmd)
+		transfer.CloseCommand(pushCmd)
+	}, yield)
 }
 
 func (d *discovery) transferCommand(base resource.URI, files []string, push, overwrite bool) (*exec.Cmd, error) {
@@ -105,7 +144,13 @@ func (d *discovery) sameTransferInstance(source, target resource.URI) bool {
 		return false
 	}
 	a, b := d.remotes[source.Remote], d.remotes[target.Remote]
-	return source.Remote == target.Remote || a.Escape == b.Escape && slices.Equal(a.Command, b.Command)
+	if source.Remote == target.Remote {
+		return true
+	}
+	if a.socket != nil || b.socket != nil {
+		return a.socket != nil && b.socket != nil && a.socket.Address == b.socket.Address
+	}
+	return a.Escape == b.Escape && slices.Equal(a.Command, b.Command)
 }
 
 // In the same instance, a selected path can overlap a member on the other

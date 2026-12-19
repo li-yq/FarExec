@@ -150,6 +150,10 @@ func (j *job) run(pull, push *exec.Cmd, s stream) {
 		slog.Warn("file transfer failed", "component", "gateway", "job", j.snapshot.Job, "stage", stage,
 			"error", message, "pull_stderr", s.pullStderr.Take(), "push_stderr", s.pushStderr.Take())
 	}
+	j.finish(status, stage, message)
+}
+
+func (j *job) finish(status, stage, message string) {
 	j.mu.Lock()
 	j.snapshot.Status, j.snapshot.Stage, j.snapshot.Error = status, stage, message
 	// The target may have created directories before accepting archive data.
@@ -191,7 +195,7 @@ func reap(cmd *exec.Cmd, observedErr error) string {
 
 type countingWriter struct {
 	job *job
-	out *os.File
+	out io.Writer
 }
 
 func (w countingWriter) Write(p []byte) (int, error) {

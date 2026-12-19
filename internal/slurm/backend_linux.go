@@ -36,6 +36,9 @@ type Backend struct {
 	refresh      map[jobKey]*refreshEntry
 	pending      []record
 	worker       bool
+	workers      sync.WaitGroup
+	lifetime     context.Context
+	stop         context.CancelFunc
 	archiveProbe bool // Require complete scheduler output before inferring absence.
 }
 
@@ -58,10 +61,20 @@ func New(store *instance.Store, name string, cfg instance.ExecutorConfig, config
 	if err != nil || !filepath.IsAbs(executable) {
 		return nil, errors.New("cannot resolve FarExec executable")
 	}
+	lifetime, stop := context.WithCancel(context.Background())
 	return &Backend{
+		lifetime: lifetime, stop: stop,
 		store: store, cfg: cfg, name: name, executable: executable, configPath: configPath,
 		uid: strconv.Itoa(os.Geteuid()), refresh: make(map[jobKey]*refreshEntry),
 	}, nil
+}
+
+// Close cancels in-flight status queries and waits for their subprocesses.
+func (b *Backend) Close() {
+	b.mu.Lock()
+	b.stop()
+	b.mu.Unlock()
+	b.workers.Wait()
 }
 
 func (b *Backend) script(p jobs.StartParams) string {

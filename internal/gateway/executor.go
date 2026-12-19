@@ -26,9 +26,10 @@ type describeResult struct {
 }
 
 type executor struct {
-	store  *instance.Store
-	handle func(context.Context, string, json.RawMessage) (any, error)
-	close  func()
+	store     *instance.Store
+	handle    func(context.Context, string, json.RawMessage) (any, error)
+	close     func()
+	inputDone func()
 }
 
 // ServeExecutor owns the backend resources for one stdio connection.
@@ -38,7 +39,7 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		return err
 	}
 	defer e.close()
-	return rpc.ServeWithInputDone(ctx, in, out, e.handle, e.close)
+	return rpc.ServeWithInputDone(ctx, in, out, e.handle, e.inputDone)
 }
 
 func newExecutor(path string, shared bool) (*executor, error) {
@@ -63,6 +64,7 @@ func newExecutor(path string, shared bool) (*executor, error) {
 	var store *instance.Store
 	var manager *jobs.Manager
 	closeJobs := func() {}
+	inputDone := func() {}
 	if cfg.Isolation != nil || cfg.Execution != nil || cfg.Executors != nil {
 		loaded, execution, err := instance.OpenWithExecution(path)
 		if err != nil {
@@ -70,34 +72,31 @@ func newExecutor(path string, shared bool) (*executor, error) {
 		}
 		store = loaded
 		backends := make(map[string]jobs.Backend, len(execution.Executors))
-		var localBackends []*local.Backend
+		var closeBackends, closeLocal []func()
 		persistent := false
 		for name, config := range execution.Executors {
 			switch config.Type {
 			case "local":
 				backend := local.New(store)
 				backends[name] = backend
-				localBackends = append(localBackends, backend)
+				closeBackends = append(closeBackends, backend.Close)
+				closeLocal = append(closeLocal, backend.Close)
 			case "slurm":
 				backend, err := slurm.New(store, name, config, path)
 				if err != nil {
-					for _, localBackend := range localBackends {
-						localBackend.Close()
+					for _, closeBackend := range closeBackends {
+						closeBackend()
 					}
 					return nil, err
 				}
 				backends[name] = backend
+				closeBackends = append(closeBackends, backend.Close)
 				persistent = true
 			}
 		}
 		manager = jobs.NewManager(execution.Default, backends, persistent)
-		closeJobs = sync.OnceFunc(func() {
-			var active sync.WaitGroup
-			for _, backend := range localBackends {
-				active.Go(backend.Close)
-			}
-			active.Wait()
-		})
+		inputDone = sync.OnceFunc(func() { closeConcurrently(closeLocal) })
+		closeJobs = sync.OnceFunc(func() { closeConcurrently(closeBackends) })
 		if shared {
 			manager.ShareAcrossConnections()
 		}
@@ -135,13 +134,21 @@ func newExecutor(path string, shared bool) (*executor, error) {
 			return nil, rpc.ErrMethodNotFound
 		}
 	}
-	return &executor{store: store, close: closeJobs, handle: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	return &executor{store: store, close: closeJobs, inputDone: inputDone, handle: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		result, err := handle(ctx, method, params)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("RPC request failed", "component", "executor", "method", method, "error", err)
 		}
 		return result, err
 	}}, nil
+}
+
+func closeConcurrently(closers []func()) {
+	var active sync.WaitGroup
+	for _, closeBackend := range closers {
+		active.Go(closeBackend)
+	}
+	active.Wait()
 }
 
 func readInstructions(path string) (describeResult, error) {

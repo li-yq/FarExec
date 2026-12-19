@@ -37,7 +37,11 @@ func ServeSocket(ctx context.Context, config, listen string, token, tokenFile *s
 		return err
 	}
 	defer cleanup()
-	slog.Info("executor listening", "address", listener.Addr().String(), "network", address.Network)
+	actual := address.Value
+	if address.Network == "tcp" {
+		actual = listener.Addr().String()
+	}
+	slog.Info("executor listening", "address", actual, "network", address.Network)
 	if secret == "" {
 		slog.Warn("executor socket authentication disabled")
 	}
@@ -91,6 +95,8 @@ func serveSocket(ctx context.Context, listener net.Listener, e *executor, token 
 	defer cancel()
 	mux := http.NewServeMux()
 	mux.Handle("/rpc", rpc.HTTPHandler(e.handle))
+	mux.HandleFunc("/pull", e.pull)
+	mux.HandleFunc("/push", e.push)
 	var active sync.WaitGroup
 	var mu sync.Mutex
 	stopping := false
@@ -110,6 +116,7 @@ func serveSocket(ctx context.Context, listener net.Listener, e *executor, token 
 			defer active.Done()
 			if token != "" && !authorized(r, token) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
+				w.Header().Set("Connection", "close")
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}

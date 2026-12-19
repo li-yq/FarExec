@@ -20,6 +20,8 @@ func New(*instance.Store, string, instance.ExecutorConfig, string) (*Backend, er
 	return nil, errUnsupported
 }
 
+func (*Backend) Close() {}
+
 func (*Backend) Start(context.Context, jobs.StartParams) (jobs.Snapshot, error) {
 	return jobs.Snapshot{}, errUnsupported
 }
