@@ -524,7 +524,11 @@ func TestJobToolsPollErrors(t *testing.T) {
 	for _, tc := range []struct{ id, output, cursor string }{{"stale", "", "0"}, {"later", "log\n", "4"}} {
 		job := "job://prep@alpha/batch/" + tc.id
 		polled := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{"job": job, "wait_for": "completion"})
-		if polled.Job != job || polled.Status != "queued" || polled.PollError != warning || polled.Output != tc.output || polled.NextCursor != tc.cursor {
+		wantWarning := warning
+		if tc.id == "later" {
+			wantWarning = "alpha exec.poll: " + warning
+		}
+		if polled.Job != job || polled.Status != "queued" || polled.PollError != wantWarning || polled.Output != tc.output || polled.NextCursor != tc.cursor {
 			t.Errorf("unexpected poll warning: %+v", polled)
 		}
 	}

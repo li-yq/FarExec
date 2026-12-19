@@ -218,7 +218,7 @@ func TestClientRejectsPollutionAndOversize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := NewClient(strings.NewReader(tt.line), io.Discard)
 			receive(t, c.Done())
-			if err := c.Call(t.Context(), "describe", nil, nil); err != tt.want {
+			if err := c.Call(t.Context(), "describe", nil, nil); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 		})
@@ -268,7 +268,7 @@ func TestOversizeMessagesLeaveConnectionUsable(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("oversized request reached the handler: %d calls", n)
 	}
-	if err := c.Call(ctx, "big", nil, nil); err != errLineTooLong {
+	if err := c.Call(ctx, "big", nil, nil); !errors.Is(err, ErrResponseTooLarge) {
 		t.Fatalf("oversized response: %v", err)
 	}
 	var result string
@@ -420,7 +420,7 @@ func TestWriteFailureDoesNotReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for range 2 {
-		if err := c.Call(ctx, "describe", nil, nil); err != errWrite {
+		if err := c.Call(ctx, "describe", nil, nil); !errors.Is(err, errWrite) {
 			t.Fatalf("call after write failure: %v", err)
 		}
 	}

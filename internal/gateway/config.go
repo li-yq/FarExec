@@ -16,6 +16,7 @@ import (
 
 const (
 	defaultRequestTimeout = 15 * time.Second
+	defaultSubmitTimeout  = 45 * time.Second
 	defaultPollWait       = 5 * time.Second
 	defaultYieldTime      = 10 * time.Second
 	defaultMaxYieldTime   = 5 * time.Minute
@@ -31,6 +32,7 @@ type remoteConfig struct {
 type config struct {
 	Remotes map[string]remoteConfig `toml:"remotes"`
 	RPC     struct {
+		SubmitTimeoutMS  *int64 `toml:"submit_timeout_ms"`
 		RequestTimeoutMS *int64 `toml:"request_timeout_ms"`
 		PollWaitMS       *int64 `toml:"poll_wait_ms"`
 	} `toml:"rpc"`
@@ -41,7 +43,7 @@ type config struct {
 	Transfer struct {
 		LocalRoots []string `toml:"local_roots"`
 	} `toml:"transfer"`
-	pollWait, defaultYield, maxYield time.Duration
+	pollWait, defaultYield, maxYield, submitTimeout time.Duration
 }
 
 func readConfig(path string, dst any) error {
@@ -91,6 +93,7 @@ func loadConfig(path string) (config, time.Duration, error) {
 		minMS    int64
 		out      *time.Duration
 	}{
+		{"rpc.submit_timeout_ms", cfg.RPC.SubmitTimeoutMS, defaultSubmitTimeout, 1, &cfg.submitTimeout},
 		{"rpc.poll_wait_ms", cfg.RPC.PollWaitMS, defaultPollWait, 1, &cfg.pollWait},
 		{"tools.default_yield_time_ms", cfg.Tools.DefaultYieldTimeMS, defaultYieldTime, 0, &cfg.defaultYield},
 		{"tools.max_yield_time_ms", cfg.Tools.MaxYieldTimeMS, defaultMaxYieldTime, 0, &cfg.maxYield},

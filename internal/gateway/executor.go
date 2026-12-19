@@ -127,15 +127,15 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 func readInstructions(path string) (describeResult, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return describeResult{}, errors.New("cannot open executor instructions")
+		return describeResult{}, rpc.PublicError("cannot open executor instructions")
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, maxInstructionsBytes+1))
 	if err != nil {
-		return describeResult{}, errors.New("cannot read executor instructions")
+		return describeResult{}, rpc.PublicError("cannot read executor instructions")
 	}
 	if len(data) > maxInstructionsBytes || !utf8.Valid(data) {
-		return describeResult{}, errors.New("executor instructions must be UTF-8 and at most 64 KiB")
+		return describeResult{}, rpc.PublicError("executor instructions must be UTF-8 and at most 64 KiB")
 	}
 	instructions := string(data)
 	return describeResult{Instructions: &instructions}, nil

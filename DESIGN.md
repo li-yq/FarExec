@@ -115,6 +115,7 @@ description = "支持批处理作业的远端。"
 [rpc]
 poll_wait_ms = 5000
 request_timeout_ms = 15000
+submit_timeout_ms = 45000
 
 [tools]
 default_yield_time_ms = 10000
@@ -306,7 +307,8 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 |---|---|---|
 | `yield_time_ms` | Agent 愿意为这次工具调用等待的时间 | 返回已知状态、作业引用和可用输出，保留任务 |
 | `poll_wait_ms` | 单个远端 `exec.poll` 最长等待时间 | 返回最新状态，Gateway 决定是否继续 |
-| `request_timeout_ms` | 单次 RPC 通信的超时保护 | 报告通信超时，作业状态可能仍需查询 |
+| `request_timeout_ms` | 普通 RPC 的通信预算，默认 15 秒 | 报告通信超时，作业状态可能仍需查询 |
+| `submit_timeout_ms` | `exec.start` 的 RPC 通信预算，默认 45 秒 | Slurm 提交默认最多等待 30 秒，回执保存另有最多 5 秒。RPC 超时后可查询作业列表 |
 | `timeout_ms` | 任务本身的运行期限 | local 从进程启动起计时。首版 Slurm 收到此参数时拒绝提交 |
 | 调度器 walltime | 集群分配计算资源的使用期限 | 由站点固定、通过 `options` 暴露或采用集群默认值，不从 `timeout_ms` 换算 |
 
@@ -348,7 +350,7 @@ farexec push --instance ID --base ABSOLUTE_DIR [--overwrite]
 
 常规请求在同一条 RPC 连接上并发执行，通过 JSON-RPC 的 `id` 关联请求和响应，允许乱序返回。读循环不能等待单个长轮询结束后才处理下一条请求。写入同一 stdout 时保持每条消息完整，持续消费 stderr，避免管道写满。
 
-**已有标准与本项目约定** 消息遵循 [JSON-RPC 2.0](https://www.jsonrpc.org/specification)。stdio 使用 UTF-8 JSON Lines，每行一个完整请求或响应。首版只需单请求和响应，不依赖通知、双向调用或 MCP 初始化。RPC stdout 仅承载 JSON，诊断信息写 stderr。每条编码后的 JSON 消息上限为 4 MiB（不含行分隔符）。双方在发送前检查长度，输出分页须为 JSON 转义和外层字段预留空间。单次请求超时只停止等待该请求，丢弃迟到响应，不重置整条连接或重放请求。底层连接断开或协议损坏时才使该通道失效。
+**已有标准与本项目约定** 消息遵循 [JSON-RPC 2.0](https://www.jsonrpc.org/specification)。stdio 使用 UTF-8 JSON Lines，每行一个完整请求或响应。首版只需单请求和响应，不依赖通知、双向调用或 MCP 初始化。RPC stdout 仅承载 JSON，诊断信息写 stderr。每条编码后的 JSON 消息上限为 4 MiB（不含行分隔符）。双方在发送前检查长度，输出分页须为 JSON 转义和外层字段预留空间。单次请求超时只停止等待该请求，丢弃迟到响应，不重置整条连接或重放请求。底层连接断开或协议损坏时才使该通道失效。通信断开时，Gateway 在同一预算内最多重试一次发现、实例列表、读文件和文件编辑预览。对可能已送达的修改和提交请求保留结果未知的提示。作业查询与取消在当次调用中保持原连接范围。
 
 SSH 使用非 PTY 通道。OpenSSH 会把远端命令交给远端 shell 解析。实现需区分本地 argv 和 SSH 远端参数转义，逐参数保留空格、引号和特殊字符。按第 3.1 节配置处理，`ssh -T` 只禁用 PTY。POSIX 模式下空串编码为 `''`，字面值 `it's here` 可表示为 `'it'\''s here'`。拒绝含 NUL 的参数。受信任前缀中的远端程序路径及固定参数由管理员负责引用。用户提交的 `command` 作为 JSON 数据交由 Executor 在实例内执行。
 

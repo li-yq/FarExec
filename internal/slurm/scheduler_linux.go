@@ -28,7 +28,6 @@ const (
 var (
 	validNativeID  = regexp.MustCompile("^[1-9][0-9]{0,19}$")
 	validCluster   = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-	errQuery       = rpc.PublicError("Slurm scheduler query failed")
 	errUnconfirmed = rpc.PublicError("Slurm job state is unconfirmed")
 	errIdentity    = rpc.PublicError("Slurm job identity is unconfirmed")
 )
@@ -219,9 +218,9 @@ func (b *Backend) queue(ctx context.Context, cluster string) ([]schedulerRow, er
 	} else {
 		argv = append(argv, "--local")
 	}
-	out, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
+	out, _, started, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
 	if err != nil {
-		return nil, errQuery
+		return nil, schedulerFailure(argv[0], started, err)
 	}
 	return readRows(out, cluster, false), nil
 }
@@ -239,9 +238,9 @@ func (b *Backend) accounting(ctx context.Context, cluster string, from time.Time
 	if len(ids) != 0 {
 		argv = append(argv, "--jobs="+strings.Join(ids, ","))
 	}
-	out, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
+	out, _, started, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 8<<20)
 	if err != nil {
-		return nil, errQuery
+		return nil, schedulerFailure(argv[0], started, err)
 	}
 	return readRows(out, cluster, true), nil
 }
@@ -311,9 +310,25 @@ func (b *Backend) cancelNative(ctx context.Context, r record) error {
 		argv = append(argv, "--clusters="+r.Cluster)
 	}
 	argv = append(argv, r.NativeID)
-	_, _, _, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 32<<10)
+	_, _, started, err := runCommand(ctx, queryTimeout, argv, queryEnv(), "", 32<<10)
 	if err != nil {
-		return rpc.PublicError(fmt.Sprintf("Slurm cancellation was not confirmed for job %s", r.ID))
+		return rpc.PublicError(fmt.Sprintf("%s. Slurm cancellation was not confirmed for job %s", schedulerFailure("scancel", started, err), r.ID))
 	}
 	return nil
+}
+
+// Scheduler commands can report host-specific details on stderr. Identify
+// the failing stage and the reason while keeping those details server-side.
+func schedulerFailure(command string, started bool, err error) rpc.PublicError {
+	prefix := "Slurm " + command
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return rpc.PublicError(prefix + " timed out")
+	case errors.Is(err, context.Canceled):
+		return rpc.PublicError(prefix + " was canceled")
+	case !started:
+		return rpc.PublicError(prefix + " could not be started")
+	default:
+		return rpc.PublicError(prefix + " failed")
+	}
 }

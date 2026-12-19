@@ -61,6 +61,8 @@ description = "远端测试"
 
 每个远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
+普通 RPC 默认等待 15 秒，作业提交默认等待 45 秒。可在 Gateway 配置的 `[rpc]` 中分别设置 `request_timeout_ms` 和 `submit_timeout_ms`。使用 SSH 时可通过 SSH 配置设定连接超时和保活。收到提交结果未知的错误后，先用 `remote_jobs` 核实，再决定是否重新提交。
+
 排查失败时可查看 Gateway 和 Executor 的 stderr。Gateway 将 RPC 连接的 stderr 实时转发到自身的 stderr，并单独记录 RPC 失败。多个远端的诊断输出可能交错。传输失败时，Gateway 记录失败的阶段及两端最近 4 KiB 的 stderr。MCP、JSON-RPC 和归档数据继续通过各自的 stdout 通道传递。
 
 在 MCP 客户端中注册 stdio 服务，启动命令为 `/absolute/path/to/farexec gateway`。需要配置的子命令支持在子命令后加 `--config PATH` 指定各自的配置。

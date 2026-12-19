@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"farexec/internal/resource"
 	"farexec/internal/rpc"
@@ -31,40 +32,99 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 	if !ok {
 		return errors.New("target remote is not configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, d.timeout)
-	defer cancel()
-	client, err := d.conns.get(ctx, alias, remote)
-	if err != nil {
-		logRemoteRPCError(alias, method, err)
-		return errors.New("could not connect to remote executor")
+	timeout := d.timeout
+	if method == "exec.start" && d.submitTimeout > 0 {
+		timeout = d.submitTimeout
 	}
-	err = client.Call(ctx, method, params, result)
-	logRemoteRPCError(alias, method, err)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		client, err := d.conns.get(ctx, alias, remote)
+		if err != nil {
+			logRemoteRPCError(alias, method, err)
+			reason := "could not start RPC transport"
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "RPC timed out before starting the transport"
+			} else if errors.Is(err, context.Canceled) {
+				reason = "RPC was canceled before starting the transport"
+			}
+			return fmt.Errorf("%s %s: %s. The request was not sent", alias, method, reason)
+		}
+		err = client.Call(ctx, method, params, result)
+		if err == nil {
+			return nil
+		}
+		logRemoteRPCError(alias, method, err)
+		var failure *rpc.CallError
+		if attempt == 0 && ctx.Err() == nil && errors.As(err, &failure) && failure.Disconnected() &&
+			canRetryAfterDisconnect(method, params, failure.MayHaveRun) {
+			continue
+		}
+		return requestError(alias, method, params, err)
+	}
+}
+
+func canRetryAfterDisconnect(method string, params any, mayHaveRun bool) bool {
+	switch method {
+	case "exec.poll", "exec.list", "exec.cancel":
+		return false
+	}
+	if !mayHaveRun {
+		return true
+	}
+	switch method {
+	case "describe", "instance.list", "fs.read":
+		return true
+	case "fs.edit":
+		edit, ok := params.(fileEditParams)
+		return ok && edit.preview()
+	default:
+		// Job reads can depend on the original Executor process.
+		return false
+	}
+}
+
+func requestError(alias, method string, params any, err error) error {
 	var public rpc.PublicError
 	switch {
-	case err == nil:
-		return nil
 	case errors.Is(err, rpc.ErrRequestTooLarge):
 		return errors.New("encoded RPC request exceeds 4 MiB. Nothing was submitted. Reduce the request size and retry")
 	case errors.As(err, &public):
-		return public
+		return fmt.Errorf("%s %s: %w", alias, method, public)
 	case errors.Is(err, rpc.ErrMethodNotFound):
-		return errors.New("remote executor does not support this operation")
+		return fmt.Errorf("%s %s: remote executor does not support this operation", alias, method)
 	}
-	message := "remote RPC failed before returning a usable response"
+
+	message := "remote RPC failed. Executor returned an error"
+	mayHaveRun := true
+	var failure *rpc.CallError
+	if errors.Is(err, rpc.ErrResponseTooLarge) {
+		message = "remote RPC response exceeds 4 MiB"
+	} else if errors.As(err, &failure) {
+		mayHaveRun = failure.MayHaveRun
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			message = "remote RPC timed out while " + failure.Stage
+		case errors.Is(err, context.Canceled):
+			message = "remote RPC was canceled while " + failure.Stage
+		case failure.Disconnected():
+			message = "remote RPC transport closed while " + failure.Stage
+		default:
+			message = "remote RPC protocol failure while " + failure.Stage + ". Check that stdout carries only JSON-RPC responses"
+		}
+	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		message = "remote RPC timed out"
-	case errors.Is(err, context.Canceled):
-		message = "remote RPC wait was canceled"
-	}
-	switch method {
-	case "exec.start", "exec.cancel", "instance.create", "instance.update", "instance.archive", "fs.write":
+	case !mayHaveRun:
+		message += ". The request was not sent"
+	case method == "exec.start":
+		message += unknownOutcome + ". Check remote_jobs before resubmitting"
+	case method == "exec.cancel", method == "instance.create", method == "instance.update",
+		method == "instance.archive", method == "fs.write":
 		message += unknownOutcome
-	case "fs.edit":
+	case method == "fs.edit":
 		if edit, ok := params.(fileEditParams); !ok || !edit.preview() {
 			message += unknownOutcome
 		}
 	}
-	return errors.New(message)
+	return fmt.Errorf("%s %s: %s", alias, method, message)
 }

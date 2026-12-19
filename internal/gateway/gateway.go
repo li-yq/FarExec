@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"io"
 	"maps"
 	"slices"
 	"time"
@@ -31,7 +30,7 @@ type listResult struct {
 
 type discovery struct {
 	remotes                          map[string]remoteConfig
-	timeout                          time.Duration
+	timeout, submitTimeout           time.Duration
 	pollWait, defaultYield, maxYield time.Duration
 	conns                            connections
 	transfers                        *transfer.Manager
@@ -45,14 +44,15 @@ func Run(ctx context.Context, configPath string) error {
 		return err
 	}
 	d := discovery{
-		remotes:      cfg.Remotes,
-		timeout:      timeout,
-		pollWait:     cfg.pollWait,
-		defaultYield: cfg.defaultYield,
-		maxYield:     cfg.maxYield,
-		conns:        connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
-		transfers:    transfer.New(),
-		localRoots:   cfg.Transfer.LocalRoots,
+		remotes:       cfg.Remotes,
+		timeout:       timeout,
+		submitTimeout: cfg.submitTimeout,
+		pollWait:      cfg.pollWait,
+		defaultYield:  cfg.defaultYield,
+		maxYield:      cfg.maxYield,
+		conns:         connections{clients: make(map[string]*rpc.Client), stop: make(chan struct{})},
+		transfers:     transfer.New(),
+		localRoots:    cfg.Transfer.LocalRoots,
 	}
 	defer d.conns.close()
 	defer d.transfers.Close()
@@ -92,37 +92,16 @@ func (d *discovery) list(ctx context.Context, _ *mcp.CallToolRequest, input list
 	}
 
 	entry := remoteInfo{URI: u.String(), Description: remote.Description}
-	entry.Instructions, entry.Error = d.describe(ctx, u.Remote, remote)
+	entry.Instructions, entry.Error = d.describe(ctx, u.Remote)
 	return nil, listResult{Remotes: []remoteInfo{entry}}, nil
 }
 
-func (d *discovery) describe(ctx context.Context, alias string, remote remoteConfig) (*string, string) {
-	ctx, cancel := context.WithTimeout(ctx, d.timeout)
-	defer cancel()
-	client, err := d.conns.get(ctx, alias, remote)
+func (d *discovery) describe(ctx context.Context, alias string) (*string, string) {
 	var result describeResult
-	if err == nil {
-		err = client.Call(ctx, "describe", struct{}{}, &result)
-	}
-	logRemoteRPCError(alias, "describe", err)
+	err := d.call(ctx, alias, "describe", struct{}{}, &result)
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return nil, "remote describe timed out"
-	case errors.Is(err, context.Canceled):
-		return nil, "remote describe was canceled"
-	case client == nil:
-		return nil, "could not start remote RPC command"
-	case errors.Is(err, rpc.ErrMethodNotFound):
-		return nil, "remote RPC does not support describe"
-	case errors.Is(err, io.EOF):
-		return nil, "remote RPC connection closed before describe replied"
 	case err != nil:
-		select {
-		case <-client.Done():
-			return nil, "remote RPC failed. Check that stdout carries only JSON-RPC responses"
-		default:
-			return nil, "remote describe failed. Check executor instructions and response format"
-		}
+		return nil, err.Error()
 	case result.Instructions == nil:
 		return nil, "remote describe response is missing instructions"
 	case len(*result.Instructions) > maxInstructionsBytes:

@@ -274,7 +274,7 @@ func TestAmbiguousRecoveryAndQueryBackoff(t *testing.T) {
 	}
 	markDue(b, job)
 	f.write(t, "squeue.fail", "controller connection timed out")
-	if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000}); err != errQuery {
+	if _, err := b.Poll(t.Context(), jobs.PollParams{JobParams: job, WaitMS: 1000}); err == nil || err.Error() != "Slurm squeue failed" {
 		t.Fatalf("controller failure = %v", err)
 	}
 	b.mu.Lock()

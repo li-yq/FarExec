@@ -8,11 +8,14 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
 // ErrRequestTooLarge identifies an encoded request rejected before any bytes were sent.
 var ErrRequestTooLarge = fmt.Errorf("rpc: request too large: %w", errLineTooLong)
+
+var ErrResponseTooLarge = fmt.Errorf("rpc: response too large: %w", errLineTooLong)
 
 var errInvalidResponse = errors.New("rpc: invalid JSON-RPC response on stdout")
 
@@ -22,14 +25,49 @@ type callReply struct {
 }
 
 type outgoingCall struct {
-	ctx  context.Context
-	line []byte
+	ctx   context.Context
+	line  []byte
+	state atomic.Uint32
+}
+
+const (
+	awaitingWriter uint32 = iota
+	writing
+	abandoned
+	sent
+)
+
+// CallError locates a failure in the RPC exchange. Once writing starts a
+// caller must allow for the possibility that the Executor received the call.
+type CallError struct {
+	Stage      string
+	MayHaveRun bool
+	Err        error
+}
+
+func (e *CallError) Error() string { return e.Err.Error() }
+func (e *CallError) Unwrap() error { return e.Err }
+
+// Disconnected reports transport failure. Protocol and remote application
+// errors are kept separate so callers can avoid retrying them.
+func (e *CallError) Disconnected() bool {
+	return errors.Is(e.Err, io.EOF) || errors.Is(e.Err, errRead) || errors.Is(e.Err, errWrite)
+}
+
+func (c *outgoingCall) failure(err error) error {
+	c.state.CompareAndSwap(awaitingWriter, abandoned)
+	stage := "sending request"
+	state := c.state.Load()
+	if state == sent {
+		stage = "waiting for response"
+	}
+	return &CallError{Stage: stage, MayHaveRun: state == writing || state == sent, Err: err}
 }
 
 // Client sends concurrent calls over a single pair of streams.
 type Client struct {
 	done   chan struct{}
-	writes chan outgoingCall
+	writes chan *outgoingCall
 
 	mu      sync.Mutex
 	nextID  uint64
@@ -42,7 +80,7 @@ type Client struct {
 func NewClient(r io.Reader, w io.Writer) *Client {
 	c := &Client{
 		done:    make(chan struct{}),
-		writes:  make(chan outgoingCall),
+		writes:  make(chan *outgoingCall),
 		pending: make(map[uint64]chan callReply),
 	}
 	go c.read(r)
@@ -73,7 +111,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	c.mu.Lock()
 	if c.err != nil {
 		c.mu.Unlock()
-		return c.err
+		return &CallError{Stage: "sending request", Err: c.err}
 	}
 	c.nextID++
 	id := c.nextID
@@ -97,32 +135,38 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if err != nil {
 		return err
 	}
+	call := &outgoingCall{ctx: ctx, line: line}
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return call.failure(ctx.Err())
 	case <-c.done:
-		return c.err
-	case c.writes <- outgoingCall{ctx, line}:
+		return call.failure(c.err)
+	case c.writes <- call:
 	}
 
 	var reply callReply
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case reply = <-replies:
+		default:
+			return call.failure(ctx.Err())
+		}
 	case reply = <-replies:
 	case <-c.done:
 		// EOF may follow immediately after the reader delivered the reply.
 		select {
 		case reply = <-replies:
 		default:
-			return c.err
+			return call.failure(c.err)
 		}
 	}
+
 	if reply.err != nil {
 		return reply.err
 	}
 	if result != nil && json.Unmarshal(reply.result, result) != nil {
-		return errors.New("rpc: cannot decode result")
+		return &CallError{Stage: "decoding response", MayHaveRun: true, Err: errors.New("rpc: cannot decode result")}
 	}
 	return nil
 }
@@ -148,13 +192,14 @@ func (c *Client) write(w io.Writer) {
 				return
 			default:
 			}
-			if call.ctx.Err() != nil {
+			if call.ctx.Err() != nil || !call.state.CompareAndSwap(awaitingWriter, writing) {
 				continue
 			}
 			if err := writeLine(w, call.line); err != nil {
 				c.stop(err)
 				return
 			}
+			call.state.Store(sent)
 		}
 	}
 }
@@ -215,7 +260,7 @@ func decodeReply(line []byte) (uint64, callReply, error) {
 		case codePublicError:
 			reply.err = PublicError(*remote.Message)
 		case codeResponseTooBig:
-			reply.err = errLineTooLong
+			reply.err = ErrResponseTooLarge
 		default:
 			reply.err = fmt.Errorf("rpc: remote error (%d)", *remote.Code)
 		}

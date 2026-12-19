@@ -121,6 +121,7 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	// Finish persisting a receipt even if the RPC has already disconnected.
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), queryTimeout)
 	defer stop()
+	var reason string
 	switch {
 	case receipt && (submitErr == nil || strings.HasSuffix(out, "\n")):
 		saved, err := b.update(saveCtx, r.key(), func(current *record) error {
@@ -140,6 +141,7 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 		if err == nil {
 			return saved.snapshot(""), nil
 		}
+		reason = "Slurm sbatch receipt could not be saved"
 	case !started || (submitErr != nil && definiteRejection(submitErr, diagnostic)):
 		_, err := b.update(saveCtx, r.key(), func(current *record) error {
 			if current.NativeID != "" {
@@ -148,11 +150,21 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 			current.Rejected = true
 			return nil
 		})
+		if !started {
+			return jobs.Snapshot{}, schedulerFailure("sbatch", false, submitErr)
+		}
 		if err == nil {
 			return jobs.Snapshot{}, rpc.PublicError("Slurm submission rejected")
 		}
+		reason = "Slurm submission rejection could not be saved"
+	default:
+		if submitErr != nil {
+			reason = string(schedulerFailure("sbatch", started, submitErr))
+		} else {
+			reason = "Slurm sbatch did not return a usable receipt"
+		}
 	}
-	return jobs.Snapshot{}, rpc.PublicError("Slurm submission is unconfirmed for job " + id + "; check the job list for recovery")
+	return jobs.Snapshot{}, rpc.PublicError(reason + ". Slurm submission is unconfirmed for job " + id + ". Check the job list for recovery")
 }
 
 func definiteRejection(err error, diagnostic string) bool {
