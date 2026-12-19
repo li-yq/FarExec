@@ -130,7 +130,7 @@ func (m *Manager) list(ctx context.Context, p listParams) (listResult, error) {
 	snapshots = query.Page(snapshots)
 
 	result := listResult{Scope: "executor_connection", Jobs: make([]summary, 0, min(limit, len(snapshots)))}
-	if m.persistent {
+	if m.persistent || m.shared {
 		result.Scope = "remote_jobs"
 	}
 	if len(snapshots) > limit {

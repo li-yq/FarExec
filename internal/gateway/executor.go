@@ -25,8 +25,23 @@ type describeResult struct {
 	Instructions *string `json:"instructions"`
 }
 
-// ServeExecutor serves requests using the executor's configuration.
+type executor struct {
+	store  *instance.Store
+	handle func(context.Context, string, json.RawMessage) (any, error)
+	close  func()
+}
+
+// ServeExecutor owns the backend resources for one stdio connection.
 func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer) error {
+	e, err := newExecutor(path, false)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	return rpc.ServeWithInputDone(ctx, in, out, e.handle, e.close)
+}
+
+func newExecutor(path string, shared bool) (*executor, error) {
 	var cfg struct {
 		Server struct {
 			Instructions string `toml:"instructions"`
@@ -36,22 +51,22 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 		Executors map[string]any `toml:"executors"`
 	}
 	if err := readConfig(path, &cfg); err != nil {
-		return err
+		return nil, err
 	}
 	instructions := cfg.Server.Instructions
 	if instructions == "" {
-		return errors.New("server.instructions must name an instructions file")
+		return nil, errors.New("server.instructions must name an instructions file")
 	}
 	if !filepath.IsAbs(instructions) {
 		instructions = filepath.Join(filepath.Dir(path), instructions)
 	}
 	var store *instance.Store
 	var manager *jobs.Manager
-	var closeJobs func()
+	closeJobs := func() {}
 	if cfg.Isolation != nil || cfg.Execution != nil || cfg.Executors != nil {
 		loaded, execution, err := instance.OpenWithExecution(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		store = loaded
 		backends := make(map[string]jobs.Backend, len(execution.Executors))
@@ -66,7 +81,10 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 			case "slurm":
 				backend, err := slurm.New(store, name, config, path)
 				if err != nil {
-					return err
+					for _, localBackend := range localBackends {
+						localBackend.Close()
+					}
+					return nil, err
 				}
 				backends[name] = backend
 				persistent = true
@@ -80,7 +98,9 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 			}
 			active.Wait()
 		})
-		defer closeJobs()
+		if shared {
+			manager.ShareAcrossConnections()
+		}
 	}
 	handle := func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
@@ -115,13 +135,13 @@ func ServeExecutor(ctx context.Context, path string, in io.Reader, out io.Writer
 			return nil, rpc.ErrMethodNotFound
 		}
 	}
-	return rpc.ServeWithInputDone(ctx, in, out, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	return &executor{store: store, close: closeJobs, handle: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		result, err := handle(ctx, method, params)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("RPC request failed", "component", "executor", "method", method, "error", err)
 		}
 		return result, err
-	}, closeJobs)
+	}}, nil
 }
 
 func readInstructions(path string) (describeResult, error) {

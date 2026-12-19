@@ -18,6 +18,7 @@ type Manager struct {
 	defaultName string
 	backends    map[string]Backend
 	persistent  bool
+	shared      bool
 	cursorScope string
 }
 
@@ -27,6 +28,13 @@ func NewManager(defaultName string, backends map[string]Backend, persistent bool
 		m.cursorScope = rand.Text()
 	}
 	return m
+}
+
+// ShareAcrossConnections gives local jobs server-wide visibility and binds
+// mixed list cursors to the lifetime of the shared manager.
+func (m *Manager) ShareAcrossConnections() {
+	m.shared = true
+	m.cursorScope = rand.Text()
 }
 
 func decode(raw json.RawMessage, dst any) error {
