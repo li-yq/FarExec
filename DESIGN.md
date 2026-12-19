@@ -69,6 +69,8 @@ fs.*                                            → 实例内执行 → bwrap �
 pull/push                                       → 实例内执行 → bwrap → tar
 ```
 
+Executor 可用 `[instances].workspace_root` 将工作区存为 `<workspace_root>/<instance>/`，实例元数据和 Slurm 记录仍位于 `instances.root`。省略该配置时保留实例内嵌的 `workspace/`。在独立工作区根目录下，`share_workspaces = true` 为 local 和 Slurm 作业额外提供只读的 `/workspaces/<instance>/`。此开关适用于同一信任范围的实例。共享的是文件的实时视图，归档实例仍在其中可读。两套后端继续将当前实例的工作区以原路径挂载，文件工具和传输端点维持按实例访问。
+
 **已确定** 参考实现提供底层入口 `farexec exec INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]`。它加载实例配置，按原始参数启动程序，继承标准流并返回退出状态。该入口不创建作业记录，也不处理排队、日志或等待。它与 MCP 的 `remote_exec` 分属不同层次。
 
 ```bash

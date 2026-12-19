@@ -29,18 +29,33 @@ func (s *Store) initRoot() error {
 	if err != nil {
 		return err
 	}
-	return root.Close()
+	if err := root.Close(); err != nil || s.workspaceRoot == "" {
+		return err
+	}
+	workspaces, err := s.openWorkspaceRoot(true)
+	if err != nil {
+		return err
+	}
+	return workspaces.Close()
+}
+
+func (s *Store) openRoot(create bool) (*os.File, error) {
+	return openStorageRoot(s.root, "instances root", create)
+}
+
+func (s *Store) openWorkspaceRoot(create bool) (*os.File, error) {
+	return openStorageRoot(s.workspaceRoot, "workspace root", create)
 }
 
 // Open each directory relative to the previous one. No component can be
 // redirected by a symlink, including during creation of the configured root.
-func (s *Store) openRoot(create bool) (*os.File, error) {
+func openStorageRoot(path, label string, create bool) (*os.File, error) {
 	const flags = unix.O_CLOEXEC | unix.O_DIRECTORY | unix.O_NOFOLLOW
 	fd, err := unix.Open("/", unix.O_PATH|flags, 0)
 	if err != nil {
-		return nil, errors.New("cannot open instances root")
+		return nil, errors.New("cannot open " + label)
 	}
-	for component := range strings.SplitSeq(strings.TrimPrefix(s.root, "/"), "/") {
+	for component := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
 		if component == "" {
 			continue
 		}
@@ -52,16 +67,16 @@ func (s *Store) openRoot(create bool) (*os.File, error) {
 		}
 		_ = unix.Close(fd)
 		if err != nil {
-			return nil, errors.New("cannot open instances root")
+			return nil, errors.New("cannot open " + label)
 		}
 		fd = next
 	}
 	root, err := unix.Openat(fd, ".", unix.O_RDONLY|flags, 0)
 	_ = unix.Close(fd)
 	if err != nil {
-		return nil, errors.New("cannot open instances root")
+		return nil, errors.New("cannot open " + label)
 	}
-	return os.NewFile(uintptr(root), "instances root"), nil
+	return os.NewFile(uintptr(root), label), nil
 }
 
 func openAt(dir *os.File, name string, flags int) (*os.File, error) {
@@ -214,8 +229,30 @@ func (s *Store) create(name, description string) (record, error) {
 		}
 	}()
 	m := metadata{Description: description}
-	if err := initializeInstance(dir, m); err != nil {
+	if err := initializeInstance(dir, m, s.workspaceRoot == ""); err != nil {
 		return record{}, errCreate
+	}
+	if s.workspaceRoot != "" {
+		workspaces, err := s.openWorkspaceRoot(false)
+		if err != nil {
+			return record{}, err
+		}
+		defer workspaces.Close()
+		parent := int(workspaces.Fd())
+		if err := unix.Mkdirat(parent, name, 0700); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return record{}, errors.New("instance workspace already exists")
+			}
+			return record{}, errors.New("cannot create instance workspace")
+		}
+		defer func() {
+			if !published {
+				_ = unix.Unlinkat(parent, name, unix.AT_REMOVEDIR)
+			}
+		}()
+		if err := workspaces.Sync(); err != nil {
+			return record{}, errors.New("cannot save instance workspace")
+		}
 	}
 	if err := unix.Renameat(fd, stage, fd, name); err != nil {
 		return record{}, errCreate
@@ -227,10 +264,11 @@ func (s *Store) create(name, description string) (record, error) {
 	return s.record(name, m), nil
 }
 
-func initializeInstance(dir *os.File, m metadata) error {
-	fd := int(dir.Fd())
-	if err := unix.Mkdirat(fd, workspaceName, 0700); err != nil {
-		return err
+func initializeInstance(dir *os.File, m metadata, embeddedWorkspace bool) error {
+	if embeddedWorkspace {
+		if err := unix.Mkdirat(int(dir.Fd()), workspaceName, 0700); err != nil {
+			return err
+		}
 	}
 	for _, name := range []string{activityLock, metadataLock} {
 		file, err := openAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL)

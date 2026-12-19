@@ -93,6 +93,68 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestWorkspaceConfig(t *testing.T) {
+	base := t.TempDir()
+	root, workspaces := filepath.Join(base, "instances"), filepath.Join(base, "workspaces")
+	for _, tc := range []struct {
+		name, workspaceRoot, workdir string
+		share                        bool
+	}{
+		{"relative", "relative", "/workspace", false},
+		{"equal", root, "/workspace", false},
+		{"inside metadata", filepath.Join(root, "data"), "/workspace", false},
+		{"contains metadata", base, "/workspace", false},
+		{"share embedded layout", "", "/workspace", true},
+		{"share overlaps workdir", workspaces, "/workspaces/child", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := strings.Replace(testConfig(t, root, tc.workdir), "[isolation]",
+				fmt.Sprintf("workspace_root = %q\nshare_workspaces = %t\n[isolation]", tc.workspaceRoot, tc.share), 1)
+			if _, err := Open(writeConfig(t, cfg)); err == nil {
+				t.Fatal("invalid workspace config was accepted")
+			}
+		})
+	}
+}
+
+func TestSplitWorkspaceCreation(t *testing.T) {
+	base := t.TempDir()
+	root, workspaces := filepath.Join(base, "instances"), filepath.Join(base, "workspaces")
+	cfg := strings.Replace(testConfig(t, root, "/workspace"), "[isolation]",
+		fmt.Sprintf("workspace_root = %q\n[isolation]", workspaces), 1)
+	s, err := Open(writeConfig(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle(t, s, "instance.create", `{"name":"run"}`)
+	if _, err := os.Stat(filepath.Join(root, "run", workspaceName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected embedded workspace: %v", err)
+	}
+	path := filepath.Join(workspaces, "run", "result")
+	if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := s.JobInstanceDir("run", true)
+	if err != nil || jobs != filepath.Join(root, "run", "jobs") {
+		t.Fatalf("job directory = %q, %v", jobs, err)
+	}
+	handle(t, s, "instance.archive", `{"instance":"run"}`)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "data" {
+		t.Fatalf("archived workspace data = %q, %v", data, err)
+	}
+
+	if err := os.Symlink(base, filepath.Join(workspaces, "occupied")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle("instance.create", json.RawMessage(`{"name":"occupied"}`)); err == nil {
+		t.Fatal("existing workspace path was accepted")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("failed create left metadata behind: %v, %v", entries, err)
+	}
+}
+
 func TestInstanceLifecycle(t *testing.T) {
 	s, root, config := testStore(t, "/project/data")
 	info := handle(t, s, "instance.create", `{"name":"Prep.v1-A_2","description":"original"}`).(record)

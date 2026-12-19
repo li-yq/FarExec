@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,72 @@ func TestFileCommandLockProcess(t *testing.T) {
 			release()
 		}
 		t.Fatalf("expected writer contention across processes, got %v", err)
+	}
+}
+
+func TestBwrapSharedWorkspaces(t *testing.T) {
+	if os.Getenv("FAREXEC_TEST_BWRAP") != "1" {
+		t.Skip("set FAREXEC_TEST_BWRAP=1 to run bubblewrap")
+	}
+	base := t.TempDir()
+	root, workspaces := filepath.Join(base, "instances"), filepath.Join(base, "workspaces")
+	cfg := strings.Replace(testConfig(t, root, "/workspace"), "[isolation]",
+		"workspace_root = "+strconv.Quote(workspaces)+"\nshare_workspaces = true\n[isolation]", 1)
+	s, err := Open(writeConfig(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle(t, s, "instance.create", `{"name":"prep"}`)
+	handle(t, s, "instance.create", `{"name":"run"}`)
+	source := filepath.Join(workspaces, "prep", "input")
+	if err := os.WriteFile(source, []byte("input"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handle(t, s, "instance.archive", `{"instance":"prep"}`)
+
+	check := func(store *Store, script string) {
+		t.Helper()
+		cmd, release, err := store.Command("run", "", []string{"/bin/sh", "-ec", script})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sandbox: %s (%v)", out, err)
+		}
+	}
+	check(s, `
+test "$(cat /workspaces/prep/input)" = input
+test ! -e /workspaces/prep/metadata.json
+! (printf changed > /workspaces/prep/input) 2>/dev/null || exit 1
+! rm /workspaces/prep/input 2>/dev/null || exit 1
+! mkdir /workspaces/prep/other 2>/dev/null || exit 1
+! (printf changed > /workspaces/run/readonly) 2>/dev/null || exit 1
+printf output > /workspace/result
+test "$(cat /workspaces/run/result)" = output
+`)
+	if data, err := os.ReadFile(filepath.Join(workspaces, "run", "result")); err != nil || string(data) != "output" {
+		t.Fatalf("shared sandbox wrote %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != "input" {
+		t.Fatalf("shared sandbox changed the source to %q, %v", data, err)
+	}
+	unshared, err := Open(writeConfig(t, strings.Replace(cfg, "share_workspaces = true", "share_workspaces = false", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(unshared, `test ! -e /workspaces && test "$(cat /workspace/result)" = output`)
+
+	pull, release, err := s.PullCommand("prep", "/workspace", []string{"input"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if slices.Contains(pull.Args, sharedWorkspacesMount) || len(pull.ExtraFiles) != 1 {
+		t.Fatalf("transfer unexpectedly has the shared mount: %q", pull.Args)
+	}
+	if out, err := pull.Output(); err != nil || len(out) == 0 {
+		t.Fatalf("cannot pull the archived split workspace: %v", err)
 	}
 }
 

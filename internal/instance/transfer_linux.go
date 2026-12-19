@@ -65,7 +65,7 @@ func hasParentSegment(name string) bool {
 }
 
 func (s *Store) transferCommand(name, workdir string, argv []string, push bool) (*exec.Cmd, func(), error) {
-	cmd, release, err := s.command(name, workdir, argv, push, push)
+	cmd, release, err := s.command(name, workdir, argv, sandboxOptions{helper: push, write: push})
 	if err != nil {
 		return nil, nil, err
 	}

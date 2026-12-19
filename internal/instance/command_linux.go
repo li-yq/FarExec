@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -43,13 +44,13 @@ func (s *Store) Command(name, workdir string, argv []string) (*exec.Cmd, func(),
 			return nil, nil, errors.New("program arguments cannot contain NUL")
 		}
 	}
-	return s.command(name, workdir, argv, false, true)
+	return s.command(name, workdir, argv, sandboxOptions{write: true, share: s.shareWorkspaces})
 }
 
 // FileCommand prepares the sandboxed helper. A busy writer may be retried
 // until the caller's deadline. The caller releases the locks after waiting.
 func (s *Store) FileCommand(name string, write bool) (*exec.Cmd, func(), error) {
-	return s.command(name, s.workdir, []string{fileHelperPath, "fs-helper"}, true, write)
+	return s.command(name, s.workdir, []string{fileHelperPath, "fs-helper"}, sandboxOptions{helper: true, write: write})
 }
 
 // IsFileHelper checks that the helper is the sandbox's PID 1 and is mounted read-only.
@@ -65,7 +66,13 @@ func IsFileHelper() bool {
 	return unix.Statfs("/proc/self/exe", &fs) == nil && fs.Flags&unix.ST_RDONLY != 0
 }
 
-func (s *Store) command(name, workdir string, argv []string, helper, write bool) (*exec.Cmd, func(), error) {
+type sandboxOptions struct {
+	helper bool
+	write  bool
+	share  bool
+}
+
+func (s *Store) command(name, workdir string, argv []string, opts sandboxOptions) (*exec.Cmd, func(), error) {
 	dir, err := s.openInstance(name)
 	if err != nil {
 		return nil, nil, err
@@ -83,13 +90,13 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 			release()
 		}
 	}()
-	if write {
+	if opts.write {
 		mode := unix.LOCK_SH
-		if helper {
+		if opts.helper {
 			mode |= unix.LOCK_NB
 		}
 		active, err := lock(dir, activityLock, 0, mode)
-		if helper && errors.Is(err, errBusy) {
+		if opts.helper && errors.Is(err, errBusy) {
 			return nil, nil, ErrFileBusy
 		}
 		if err != nil {
@@ -101,10 +108,10 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 	if err != nil {
 		return nil, nil, err
 	}
-	if write && m.Archived {
+	if opts.write && m.Archived {
 		return nil, nil, errArchived
 	}
-	if helper && write {
+	if opts.helper && opts.write {
 		guard, err := lock(dir, fileWriteLock, unix.O_CREAT, unix.LOCK_EX|unix.LOCK_NB)
 		if errors.Is(err, errBusy) {
 			return nil, nil, ErrFileBusy
@@ -114,7 +121,16 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 		}
 		files = append(files, guard)
 	}
-	workspace, err := openAt(dir, workspaceName, unix.O_RDONLY|unix.O_DIRECTORY)
+	parent, leaf := dir, workspaceName
+	if s.workspaceRoot != "" {
+		parent, err = s.openWorkspaceRoot(false)
+		if err != nil {
+			return nil, nil, err
+		}
+		files = append(files, parent)
+		leaf = name
+	}
+	workspace, err := openAt(parent, leaf, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
 		return nil, nil, errors.New("cannot open instance workspace")
 	}
@@ -127,11 +143,15 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 	}
 	args := slices.Clone(prefix[1:])
 	bind := "--ro-bind-fd"
-	if write {
+	if opts.write {
 		bind = "--bind-fd"
 	}
 	args = append(args, bind, "3", s.workdir)
-	if helper {
+	if opts.share {
+		extraFiles = append(extraFiles, parent)
+		args = append(args, "--ro-bind-fd", "4", sharedWorkspacesMount)
+	}
+	if opts.helper {
 		fd, err := unix.Open("/proc/self/exe", unix.O_PATH|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return nil, nil, errors.New("cannot open file helper executable")
@@ -139,7 +159,7 @@ func (s *Store) command(name, workdir string, argv []string, helper, write bool)
 		exe := os.NewFile(uintptr(fd), "file helper executable")
 		files = append(files, exe)
 		extraFiles = append(extraFiles, exe)
-		args = append(args, "--as-pid-1", "--ro-bind-fd", "4", fileHelperPath)
+		args = append(args, "--as-pid-1", "--ro-bind-fd", strconv.Itoa(2+len(extraFiles)), fileHelperPath)
 	}
 	args = append(args, "--chdir", workdir, "--")
 	cmd := exec.Command(prefix[0], append(args, argv...)...)

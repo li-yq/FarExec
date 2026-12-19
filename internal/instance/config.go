@@ -10,11 +10,15 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+const sharedWorkspacesMount = "/workspaces"
+
 type config struct {
 	Server    map[string]any `toml:"server"`
 	Instances struct {
-		Root    string `toml:"root"`
-		Workdir string `toml:"workdir"`
+		Root            string `toml:"root"`
+		Workdir         string `toml:"workdir"`
+		WorkspaceRoot   string `toml:"workspace_root"`
+		ShareWorkspaces bool   `toml:"share_workspaces"`
 	} `toml:"instances"`
 	Isolation struct {
 		Type    string   `toml:"type"`
@@ -29,6 +33,8 @@ type config struct {
 // Store manages the instances configured for an executor.
 type Store struct {
 	root             string
+	workspaceRoot    string
+	shareWorkspaces  bool
 	workdir          string
 	isolationCommand []string
 }
@@ -51,6 +57,20 @@ func OpenWithExecution(configPath string) (*Store, ExecutionConfig, error) {
 	if !absolutePath(cfg.Instances.Root) {
 		return nil, ExecutionConfig{}, errors.New("instances.root must be an absolute path")
 	}
+	root := path.Clean(cfg.Instances.Root)
+	workspaceRoot := cfg.Instances.WorkspaceRoot
+	if workspaceRoot != "" {
+		if !absolutePath(workspaceRoot) {
+			return nil, ExecutionConfig{}, errors.New("instances.workspace_root must be an absolute path")
+		}
+		workspaceRoot = path.Clean(workspaceRoot)
+		if pathsOverlap(root, workspaceRoot) {
+			return nil, ExecutionConfig{}, errors.New("instances.root and instances.workspace_root must be separate directories")
+		}
+	}
+	if cfg.Instances.ShareWorkspaces && workspaceRoot == "" {
+		return nil, ExecutionConfig{}, errors.New("instances.share_workspaces requires instances.workspace_root")
+	}
 	workdir := cfg.Instances.Workdir
 	if workdir == "" {
 		workdir = "/workspace"
@@ -67,6 +87,9 @@ func OpenWithExecution(configPath string) (*Store, ExecutionConfig, error) {
 			return nil, ExecutionConfig{}, errors.New("instances.workdir overlaps a sandbox mount")
 		}
 	}
+	if cfg.Instances.ShareWorkspaces && pathsOverlap(workdir, sharedWorkspacesMount) {
+		return nil, ExecutionConfig{}, errors.New("instances.workdir overlaps the shared workspaces mount")
+	}
 	if cfg.Isolation.Type != "bwrap" {
 		return nil, ExecutionConfig{}, errors.New("isolation.type must be bwrap")
 	}
@@ -78,7 +101,9 @@ func OpenWithExecution(configPath string) (*Store, ExecutionConfig, error) {
 		return nil, ExecutionConfig{}, err
 	}
 	s := &Store{
-		root:             path.Clean(cfg.Instances.Root),
+		root:             root,
+		workspaceRoot:    workspaceRoot,
+		shareWorkspaces:  cfg.Instances.ShareWorkspaces,
 		workdir:          workdir,
 		isolationCommand: cfg.Isolation.Command,
 	}
@@ -98,6 +123,11 @@ func validCommand(argv []string) bool {
 		}
 	}
 	return true
+}
+
+func pathsOverlap(a, b string) bool {
+	return a == b || a == "/" || b == "/" ||
+		strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 func absolutePath(name string) bool {

@@ -124,6 +124,22 @@ type = "local"
 ./farexec exec demo -- cat /workspace/result.txt
 ```
 
+### 分开存储工作区和作业记录
+
+默认把工作区存为 `<instances.root>/<实例名>/workspace/`。要把工作区和实例元数据放在不同的目录或文件系统，可在 Executor 的配置中设定独立根目录。
+
+```toml
+[instances]
+root = "/absolute/path/to/instances"
+workspace_root = "/absolute/path/to/workspaces"
+workdir = "/workspace"
+share_workspaces = true
+```
+
+设定 `workspace_root` 后，工作区位于 `<workspace_root>/<实例名>/`，实例元数据和 Slurm 记录仍在 `root` 下。两个根目录须互不包含，且各级父目录不能有符号链接。已有实例需要在停止相关作业和 Executor 后，将旧 `workspace/` 的内容迁到对应的新目录，然后再切换配置。
+
+`share_workspaces` 默认关闭。开启后，同一 Executor 下的 local 和 Slurm 作业可以从 `/workspaces/<实例名>/` 读取所有工作区，包括归档实例。自己的工作区仍可通过 `/workspace` 写入。共享挂载会看到源文件的后续更改，适用于彼此信任的实例。文件读写工具及传输端点继续按指定实例访问。运行 Slurm 时，计算节点需要通过相同路径访问两个根目录。
+
 ## 提交 Slurm 作业
 
 在远端 `executor.toml` 的 local 配置后添加一个具名的 Slurm 执行器。下例使用集群默认分区，并允许调用者申请 1 至 8 个 CPU。可在 `sbatch_command` 中设置分区、账户、walltime 和其他站点参数。

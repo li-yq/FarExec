@@ -34,6 +34,8 @@ func TestMCPSlurmExecution(t *testing.T) {
 instructions = "./instructions.md"
 [instances]
 root = %q
+workspace_root = %q
+share_workspaces = true
 [isolation]
 type = "bwrap"
 [execution]
@@ -51,7 +53,7 @@ sbatch_command = ["sbatch", "--time=1", "--hold"%s]
 [executors.recovery]
 type = "slurm"
 sbatch_command = ["/bin/sh", "-c", 'exec sbatch "$@" >/dev/null', "submit", "--time=1", "--hold"%s]
-`, filepath.Join(dir, "instances"), partitionArg, partitionArg, partitionArg))
+`, filepath.Join(dir, "instances"), filepath.Join(dir, "workspaces"), partitionArg, partitionArg, partitionArg))
 	gatewayConfig := filepath.Join(dir, "config.toml")
 	writeFile(t, gatewayConfig, fmt.Sprintf(`[remotes.dev]
 command = [%q, "test-configured-executor", %q]
@@ -69,8 +71,20 @@ escape = "none"
 	localToolError(t, first, "remote_exec", "timeout_ms", map[string]any{
 		"target": localTarget, "executor": "cpu-batch", "command": "exit 77", "timeout_ms": 10,
 	})
+	localResult[localInstanceResult](t, first, "remote_instance_create", map[string]any{
+		"target": localRemote, "name": "prep",
+	})
+	prep := localResult[localJobResult](t, first, "remote_exec", map[string]any{
+		"target": "remote://prep@dev", "command": "printf shared > input",
+		"wait_for": "completion",
+	})
+	if prep.Status != jobs.Exited || prep.ExitCode == nil || *prep.ExitCode != 0 {
+		t.Fatalf("cannot prepare shared Slurm input: %+v", prep)
+	}
 	startLocalJob(t, first, "exit 0", nil)
-	const logCommand = `printf 'start\n'; head -c 70000 /dev/zero | tr '\000' x; printf '\nend\n' >&2; printf 'saved\n' > result.txt; exit 17`
+	const logCommand = `test "$(cat /workspaces/prep/input)" = shared || exit 90
+if (printf changed > /workspaces/prep/input) 2>/dev/null; then exit 91; fi
+printf 'start\n'; head -c 70000 /dev/zero | tr '\000' x; printf '\nend\n' >&2; printf 'saved\n' > result.txt; exit 17`
 	start := localResult[localJobResult](t, first, "remote_exec", map[string]any{
 		"target": localTarget, "executor": "cpu-batch", "command": logCommand,
 		"options": map[string]any{"cpus": 1}, "yield_time_ms": 0,
