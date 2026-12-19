@@ -449,3 +449,79 @@ func TestListUsesActiveBucketAndReadsHistoryByDay(t *testing.T) {
 		after = &got[0]
 	}
 }
+
+func TestRefreshAfterPeerRecovery(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.backend(t), f.backend(t)
+	f.write(t, "sbatch.out", "817;alpha\n")
+	j := startJob(t, a)
+	f.write(t, "squeue.fail", "down")
+	q := jobs.ListQuery{Instance: "run"}
+	if got, err := a.List(t.Context(), q); err != nil || len(got) != 1 || got[0].PollError == "" {
+		t.Fatalf("failure: %+v %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "squeue.fail")); err != nil {
+		t.Fatal(err)
+	}
+	f.queueRows(t, "817", "RUNNING", j.JobID, time.Now())
+	for _, backend := range []*Backend{b, a} {
+		got, err := backend.List(t.Context(), q)
+		if err != nil || len(got) != 1 || got[0].Status != jobs.Running || got[0].PollError != "" {
+			t.Fatalf("recovery: %+v %v", got, err)
+		}
+	}
+}
+
+func TestConcurrentRecordReplacement(t *testing.T) {
+	if os.Getenv("FAREXEC_TEST_RECORD_WRITER") == "1" {
+		dir := os.NewFile(3, "job")
+		defer dir.Close()
+		var r record
+		if err := json.NewDecoder(os.Stdin).Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		for range 300 {
+			r.ObservedAt = time.Now()
+			if err := saveRecord(dir, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "123;alpha\n")
+	j := startJob(t, b)
+	key, _ := b.key(j)
+	dir, err := b.jobDir(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	r, err := b.load(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConcurrentRecordReplacement$")
+	cmd.Env = append(os.Environ(), "FAREXEC_TEST_RECORD_WRITER=1")
+	cmd.ExtraFiles = []*os.File{dir}
+	cmd.Stdin = strings.NewReader(string(data))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	for range 1500 {
+		if _, err := b.lookup(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

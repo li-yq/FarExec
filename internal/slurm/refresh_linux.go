@@ -16,6 +16,16 @@ type refreshEntry struct {
 	next     time.Time
 	failures int
 	message  string
+	failedAt time.Time
+}
+
+// Another Executor can publish a newer observation during our backoff.
+func (e *refreshEntry) reconcile(r record) {
+	if e.message != "" && r.ObservedAt.After(e.failedAt) {
+		e.message = ""
+		e.failures = 0
+		e.next = r.ObservedAt.Add(refreshInterval)
+	}
 }
 
 func (b *Backend) requestRefresh(r record) (<-chan struct{}, string) {
@@ -29,6 +39,7 @@ func (b *Backend) requestRefresh(r record) (<-chan struct{}, string) {
 		entry = &refreshEntry{}
 		b.refresh[r.key()] = entry
 	}
+	entry.reconcile(r)
 	if entry.done == nil && !time.Now().Before(entry.next) {
 		entry.done = make(chan struct{})
 		b.pending = append(b.pending, r)
@@ -47,6 +58,7 @@ func (b *Backend) refreshState(r record) (<-chan struct{}, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if entry := b.refresh[r.key()]; entry != nil {
+		entry.reconcile(r)
 		return entry.done, entry.message
 	}
 	return nil, ""
@@ -67,6 +79,7 @@ func (b *Backend) refreshWorker() {
 		b.mu.Unlock()
 
 		ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		attempt := time.Now()
 		outcomes := b.queryBatch(ctx, pending)
 		stop()
 		b.mu.Lock()
@@ -76,6 +89,7 @@ func (b *Backend) refreshWorker() {
 			entry.message = ""
 			delay := refreshInterval
 			if err != nil {
+				entry.failedAt = attempt
 				entry.message = err.Error()
 				delay = min(time.Minute, refreshInterval<<entry.failures)
 				entry.failures = min(4, entry.failures+1)

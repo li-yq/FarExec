@@ -96,7 +96,9 @@ func openFile(dir *os.File, name string, flags int) (*os.File, error) {
 		return nil, err
 	}
 	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 {
+	// Atomic replacement may unlink an already open read-only record snapshot.
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG ||
+		(stat.Nlink != 1 && !(name == recordName && flags == unix.O_RDONLY && stat.Nlink == 0)) {
 		unix.Close(fd)
 		return nil, errors.New("invalid job storage file")
 	}
