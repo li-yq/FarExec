@@ -42,7 +42,7 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 		defer cancel()
 	}
 	for attempt := 0; ; attempt++ {
-		client, err := d.conns.get(ctx, alias, remote)
+		client, err := d.rpcClient(ctx, alias, remote)
 		if err != nil {
 			logRemoteRPCError(alias, method, err)
 			reason := "could not start RPC transport"
@@ -65,6 +65,17 @@ func (d *discovery) call(ctx context.Context, alias, method string, params, resu
 		}
 		return requestError(alias, method, params, err)
 	}
+}
+
+type remoteRPC interface {
+	Call(context.Context, string, any, any) error
+}
+
+func (d *discovery) rpcClient(ctx context.Context, alias string, remote remoteConfig) (remoteRPC, error) {
+	if remote.socket != nil {
+		return rpc.HTTPClient{URL: remote.socket.Address.Origin + "/rpc", Do: remote.socket.Do}, nil
+	}
+	return d.conns.get(ctx, alias, remote)
 }
 
 func canRetryAfterDisconnect(method string, params any, mayHaveRun bool) bool {

@@ -55,6 +55,11 @@ func Run(ctx context.Context, configPath string) error {
 		localRoots:    cfg.Transfer.LocalRoots,
 	}
 	defer d.conns.close()
+	for _, remote := range cfg.Remotes {
+		if remote.socket != nil {
+			defer remote.socket.Close()
+		}
+	}
 	defer d.transfers.Close()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "farexec", Version: "0.1.0"}, nil)

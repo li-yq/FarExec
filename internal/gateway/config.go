@@ -25,6 +25,10 @@ type remoteConfig struct {
 	Command     []string `toml:"command"`
 	Escape      string   `toml:"escape"`
 	Description string   `toml:"description"`
+	URL         *string  `toml:"url"`
+	Token       *string  `toml:"token"`
+	TokenFile   *string  `toml:"token_file"`
+	socket      *transport.Socket
 }
 
 type config struct {
@@ -57,16 +61,46 @@ func readConfig(path string, dst any) error {
 
 func loadConfig(path string) (config, time.Duration, error) {
 	var cfg config
-	if err := readConfig(path, &cfg); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return cfg, 0, err
+	}
+	if toml.Unmarshal(data, &cfg) != nil {
+		return cfg, 0, errors.New("invalid gateway TOML configuration")
 	}
 	for alias, remote := range cfg.Remotes {
 		u, err := parseTarget("remote://" + alias)
 		if err != nil || u.Remote != alias {
 			return cfg, 0, fmt.Errorf("invalid remote alias %q", alias)
 		}
-		if remote.Transport != "" && remote.Transport != "command" {
-			return cfg, 0, fmt.Errorf("remote %q: transport must be command", alias)
+		switch remote.Transport {
+		case "socket":
+			if remote.Command != nil || remote.Escape != "" || remote.URL == nil {
+				return cfg, 0, fmt.Errorf("remote %q: socket requires url and excludes command and escape", alias)
+			}
+			address, err := transport.ParseAddress(*remote.URL, false)
+			if err != nil {
+				return cfg, 0, fmt.Errorf("remote %q: %w", alias, err)
+			}
+			file := remote.TokenFile
+			if file != nil && *file != "" && !filepath.IsAbs(*file) {
+				absolute := filepath.Join(filepath.Dir(path), *file)
+				file = &absolute
+			}
+			token, err := transport.ReadToken(remote.Token, file)
+			if err != nil {
+				return cfg, 0, fmt.Errorf("remote %q: %w", alias, err)
+			}
+			remote.socket = transport.NewSocket(address, token)
+			remote.Token, remote.TokenFile = nil, nil
+			cfg.Remotes[alias] = remote
+			continue
+		case "", "command":
+			if remote.URL != nil || remote.Token != nil || remote.TokenFile != nil {
+				return cfg, 0, fmt.Errorf("remote %q: command transport excludes url, token and token_file", alias)
+			}
+		default:
+			return cfg, 0, fmt.Errorf("remote %q: transport must be command or socket", alias)
 		}
 		if remote.Escape != "none" && remote.Escape != "posix" {
 			return cfg, 0, fmt.Errorf("remote %q: escape must be none or posix", alias)
