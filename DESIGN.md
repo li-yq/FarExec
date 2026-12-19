@@ -412,7 +412,7 @@ JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自�
 
 Slurm 后端在工作区外持久化作业记录和日志，换用登录节点后可从共享存储恢复。作业引用用于近期跟踪。需长期保留的日志、结果和检查点由用户命令写入实例工作区，后续通过文件工具访问。首版不自动清理作业记录。
 
-每个 Slurm 作业最初在 `<instances.root>/<instance>/jobs/<executor>/active/<date-hash>/` 保存 `job.json`、`run.sh` 和 `output.log`。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
+Executor 在 `<instances.root>/<instance>/jobs/<executor>/.prepare-<date-hash>/` 写入并同步 `run.sh`、`output.log` 和 `job.json`，再将整个目录原子移入 `active/<date-hash>/`。同步两个父目录后才调用 `sbatch`。准备中断遗留的临时目录不参与列表和归档检查。已发布的作业缺少记录时，列表和归档均报告存储错误。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
 
 #### 5.4.2 提交与回执恢复
 

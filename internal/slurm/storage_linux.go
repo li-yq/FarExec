@@ -172,14 +172,13 @@ func (b *Backend) prepare(r record, script string) (string, error) {
 		return "", errStorage
 	}
 	_ = done.Close()
-	if executorDir.Sync() != nil {
+	// Only published directories are submission intents. A crash during
+	// preparation leaves a private sibling outside both job buckets.
+	stage := ".prepare-" + r.ID
+	if err := unix.Mkdirat(int(executorDir.Fd()), stage, 0700); err != nil {
 		return "", errStorage
 	}
-	// Mkdirat without EEXIST handling prevents a job ID from ever being reused.
-	if err := unix.Mkdirat(int(active.Fd()), r.ID, 0700); err != nil {
-		return "", errStorage
-	}
-	dir, err := openDir(active, r.ID, false)
+	dir, err := openDir(executorDir, stage, false)
 	if err != nil {
 		return "", errStorage
 	}
@@ -190,7 +189,15 @@ func (b *Backend) prepare(r record, script string) (string, error) {
 	if err := createFile(dir, logName, ""); err != nil {
 		return "", errStorage
 	}
-	if err := saveRecord(dir, r); err != nil || active.Sync() != nil {
+	if err := saveRecord(dir, r); err != nil {
+		return "", errStorage
+	}
+	// Published jobs are nonempty directories, so rename cannot replace one.
+	if err := unix.Renameat(int(executorDir.Fd()), stage, int(active.Fd()), r.ID); err != nil {
+		return "", errStorage
+	}
+	// Make both sides of the rename durable before sbatch can run.
+	if err := errors.Join(active.Sync(), executorDir.Sync()); err != nil {
 		return "", errStorage
 	}
 	return filepath.Join(path, activeBucket, r.ID), nil

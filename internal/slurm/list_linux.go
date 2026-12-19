@@ -75,10 +75,6 @@ func (b *Backend) activeRecords(ctx context.Context, instances []string) ([]reco
 		}
 		r, err := b.readRecord(dir, key)
 		_ = dir.Close()
-		if errors.Is(err, os.ErrNotExist) {
-			// Submission preparation has not published the record yet.
-			continue
-		}
 		if err != nil {
 			return nil, errStorage
 		}

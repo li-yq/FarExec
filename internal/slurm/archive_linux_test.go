@@ -16,6 +16,48 @@ func archiveRun(t *testing.T, b *Backend) error {
 	return err
 }
 
+func TestInterruptedPreparationDoesNotBlockArchive(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	id := jobDay(time.Now()) + "-abc"
+	// Force JSON encoding to fail after the script and log have been created.
+	r := record{Instance: "run", Executor: b.name, ID: id, Comment: "farexec-" + id,
+		SubmittedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if _, err := b.prepare(r, "exit 0"); err != errStorage {
+		t.Fatalf("prepare = %v", err)
+	}
+	base := filepath.Join(f.root, "run", "jobs", b.name)
+	if _, err := os.Stat(filepath.Join(base, ".prepare-"+id, scriptName)); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(base, activeBucket)); err != nil || len(entries) != 0 {
+		t.Fatalf("partial job published: %v, %v", entries, err)
+	}
+	restarted := f.backend(t)
+	if page, err := restarted.List(t.Context(), jobs.ListQuery{Instance: "run"}); err != nil || len(page) != 0 {
+		t.Fatalf("list after restart: %+v, %v", page, err)
+	}
+	if err := archiveRun(t, restarted); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMissingPublishedRecordBlocksArchiveAndList(t *testing.T) {
+	f := newFixture(t)
+	b := f.backend(t)
+	f.write(t, "sbatch.out", "182;alpha\n")
+	job := startJob(t, b)
+	if err := os.Remove(f.jobPath(job, recordName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.List(t.Context(), jobs.ListQuery{Instance: "run"}); err != errStorage {
+		t.Fatalf("missing published record: %v", err)
+	}
+	if err := archiveRun(t, b); err == nil {
+		t.Fatal("archived despite missing published record")
+	}
+}
+
 func TestArchiveSubmissionAndQueue(t *testing.T) {
 	f := newFixture(t)
 	a, b := f.backend(t), f.backend(t)
