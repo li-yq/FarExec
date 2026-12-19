@@ -21,14 +21,15 @@ const (
 )
 
 type remoteConfig struct {
-	Transport   string   `toml:"transport"`
-	Command     []string `toml:"command"`
-	Escape      string   `toml:"escape"`
-	Description string   `toml:"description"`
-	URL         *string  `toml:"url"`
-	Token       *string  `toml:"token"`
-	TokenFile   *string  `toml:"token_file"`
-	socket      *transport.Socket
+	Transport     string   `toml:"transport"`
+	Command       []string `toml:"command"`
+	EscapeSetting *string  `toml:"escape"`
+	Escape        string   `toml:"-"`
+	Description   string   `toml:"description"`
+	URL           *string  `toml:"url"`
+	Token         *string  `toml:"token"`
+	TokenFile     *string  `toml:"token_file"`
+	socket        *transport.Socket
 }
 
 type config struct {
@@ -75,7 +76,7 @@ func loadConfig(path string) (config, time.Duration, error) {
 		}
 		switch remote.Transport {
 		case "socket":
-			if remote.Command != nil || remote.Escape != "" || remote.URL == nil {
+			if remote.Command != nil || remote.EscapeSetting != nil || remote.URL == nil {
 				return cfg, 0, fmt.Errorf("remote %q: socket requires url and excludes command and escape", alias)
 			}
 			address, err := transport.ParseAddress(*remote.URL, false)
@@ -102,9 +103,11 @@ func loadConfig(path string) (config, time.Duration, error) {
 		default:
 			return cfg, 0, fmt.Errorf("remote %q: transport must be command or socket", alias)
 		}
-		if remote.Escape != "none" && remote.Escape != "posix" {
+		if remote.EscapeSetting == nil || *remote.EscapeSetting != "none" && *remote.EscapeSetting != "posix" {
 			return cfg, 0, fmt.Errorf("remote %q: escape must be none or posix", alias)
 		}
+		remote.Escape = *remote.EscapeSetting
+		cfg.Remotes[alias] = remote
 		if _, err := transport.Command(remote.Command, remote.Escape); err != nil {
 			return cfg, 0, fmt.Errorf("remote %q: invalid command prefix", alias)
 		}
