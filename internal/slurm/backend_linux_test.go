@@ -25,7 +25,7 @@ func newFixture(t *testing.T) schedulerFixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := schedulerFixture{dir: dir, config: filepath.Join(dir, "executor 'config.toml"), root: filepath.Join(dir, "instances %'")}
-	config := fmt.Sprintf("[instances]\nroot = %q\n[isolation]\ntype = 'bwrap'\n[execution]\ndefault = 'cpu-batch'\n"+
+	config := fmt.Sprintf("[instances]\nmetadata_storage = %q\n[isolation]\ntype = 'bwrap'\n[execution]\ndefault = 'cpu-batch'\n"+
 		"[executors.cpu-batch]\ntype = 'slurm'\nsbatch_command = ['sbatch', '--cpus-per-task={cpus}']\n"+
 		"[executors.cpu-batch.resources]\ncpus = { default = 1, min = 1, max = 8 }\n", f.root)
 	f.write(t, filepath.Base(f.config), config)

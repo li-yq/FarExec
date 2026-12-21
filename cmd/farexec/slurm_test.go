@@ -33,8 +33,8 @@ func TestMCPSlurmExecution(t *testing.T) {
 	writeFile(t, executorConfig, fmt.Sprintf(`[server]
 instructions = "./instructions.md"
 [instances]
-root = %q
-workspace_root = %q
+metadata_storage = %q
+workspace_storage = %q
 share_workspaces = true
 [isolation]
 type = "bwrap"
@@ -56,6 +56,7 @@ sbatch_command = ["/bin/sh", "-c", 'exec sbatch "$@" >/dev/null', "submit", "--t
 `, filepath.Join(dir, "instances"), filepath.Join(dir, "workspaces"), partitionArg, partitionArg, partitionArg))
 	gatewayConfig := filepath.Join(dir, "config.toml")
 	writeFile(t, gatewayConfig, fmt.Sprintf(`[remotes.dev]
+transport = 'command'
 command = [%q, "test-configured-executor", %q]
 escape = "none"
 `, binary, executorConfig))

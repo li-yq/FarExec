@@ -263,8 +263,8 @@ escape = "none"
 	writeFile(t, filepath.Join(configDir, "executor.toml"), fmt.Sprintf(`[server]
 instructions = "./instructions.md"
 [instances]
-root = %q
-workdir = "/workspace"
+metadata_storage = %q
+workspace_mount = "/workspace"
 [isolation]
 type = "bwrap"
 [execution]

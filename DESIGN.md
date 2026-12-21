@@ -69,7 +69,7 @@ fs.*                                            → 实例内执行 → bwrap �
 pull/push                                       → 实例内执行 → bwrap → tar
 ```
 
-Executor 可用 `[instances].workspace_root` 将工作区存为 `<workspace_root>/<instance>/`，实例元数据和 Slurm 记录仍位于 `instances.root`。省略该配置时保留实例内嵌的 `workspace/`。在独立工作区根目录下，`share_workspaces = true` 为 local 和 Slurm 作业额外提供只读的 `/workspaces/<instance>/`。此开关适用于同一信任范围的实例。共享的是文件的实时视图，归档实例仍在其中可读。两套后端继续将当前实例的工作区以原路径挂载，文件工具和传输端点维持按实例访问。
+Executor 可用 `[instances].workspace_storage` 将工作区存为 `<workspace_storage>/<instance>/`，实例元数据和 Slurm 记录仍位于 `instances.metadata_storage`。省略该配置时保留实例内嵌的 `workspace/`。在独立工作区根目录下，`share_workspaces = true` 为 local 和 Slurm 作业额外提供只读的 `/workspaces/<instance>/`。此开关适用于同一信任范围的实例。共享的是文件的实时视图，归档实例仍在其中可读。两套后端继续将当前实例的工作区以原路径挂载，文件工具和传输端点维持按实例访问。
 
 **已确定** 参考实现提供底层入口 `farexec exec INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]`。它加载实例配置，按原始参数启动程序，继承标准流并返回退出状态。该入口不创建作业记录，也不处理排队、日志或等待。它与 MCP 的 `remote_exec` 分属不同层次。
 
@@ -127,7 +127,7 @@ local_roots = []
 
 Gateway 可以直接启动本地命令，也可以经 SSH 启动远端命令。主机、身份、跳板和连接复用交给 OpenSSH 配置。SSH 目标只来自配置，工具参数不能指定任意启动命令。登录脚本应保持非交互 stdout 干净。
 
-**已确定** 每个远端必须显式设置 `escape`。缺失或未知值在加载配置时拒绝。Gateway 始终按原样使用受信任的 `command` 前缀，仅对追加的子命令及每个参数应用以下规则，不根据程序名猜测传输方式。
+**已确定** 每个远端必须显式设置 `transport`。选择 `socket` 时使用 `url`，禁止设置 `command` 和 `escape`。选择 `command` 时必须显式设置 `escape`。缺失或未知值在加载配置时拒绝。Gateway 始终按原样使用受信任的 `command` 前缀，仅对追加的子命令及每个参数应用以下规则，不根据程序名猜测传输方式。
 
 | `escape` | 追加参数的处理 | 适用条件 |
 |---|---|---|
@@ -146,15 +146,15 @@ description = "本机测试环境。"
 
 ### 3.2 远端配置与发现
 
-**已确定** 远端配置按名称启用执行后端。`executor` 选择配置名，`type` 指定实现类型。下例是 `beta` 的参考配置，TOML 字段为建议。
+**已确定** 远端配置按名称启用执行后端。`executor` 选择配置名，`type` 指定实现类型。下例是 `beta` 的参考配置，与本机示例使用相同的配置字段。
 
 ```toml
 [server]
 instructions = "./instructions.md"
 
 [instances]
-root = "/data/instances"
-workdir = "/workspace"
+metadata_storage = "/data/instances"
+workspace_mount = "/workspace"
 
 [isolation]
 type = "bwrap"
@@ -202,7 +202,7 @@ minutes = { default = 60, min = 1, max = 1440 }
 
 ### 3.3 URI
 
-**已确定** MCP 工具使用 URI 寻址，远端为 `remote://<remote>`，实例及文件为 `remote://<instance>@<remote>[/absolute/path]`。路径从实例文件系统的根 `/` 开始。默认工作目录只影响省略 `workdir` 的命令。
+**已确定** MCP 工具使用 URI 寻址，远端为 `remote://<remote>`，实例及文件为 `remote://<instance>@<remote>[/absolute/path]`。路径从实例文件系统的根 `/` 开始。`instances.workspace_mount` 决定工作区在沙箱内的挂载点，默认值为 `/workspace`。命令省略 `workdir` 时在该挂载点启动。
 
 | 输入 | 含义 |
 |---|---|
@@ -412,7 +412,7 @@ JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自�
 
 Slurm 后端在工作区外持久化作业记录和日志，换用登录节点后可从共享存储恢复。作业引用用于近期跟踪。需长期保留的日志、结果和检查点由用户命令写入实例工作区，后续通过文件工具访问。首版不自动清理作业记录。
 
-Executor 在 `<instances.root>/<instance>/jobs/<executor>/.prepare-<date-hash>/` 写入并同步 `run.sh`、`output.log` 和 `job.json`，再将整个目录原子移入 `active/<date-hash>/`。同步两个父目录后才调用 `sbatch`。准备中断遗留的临时目录不参与列表和归档检查。已发布的作业缺少记录时，列表和归档均报告存储错误。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
+Executor 在 `<instances.metadata_storage>/<instance>/jobs/<executor>/.prepare-<date-hash>/` 写入并同步 `run.sh`、`output.log` 和 `job.json`，再将整个目录原子移入 `active/<date-hash>/`。同步两个父目录后才调用 `sbatch`。准备中断遗留的临时目录不参与列表和归档检查。已发布的作业缺少记录时，列表和归档均报告存储错误。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
 
 #### 5.4.2 提交与回执恢复
 

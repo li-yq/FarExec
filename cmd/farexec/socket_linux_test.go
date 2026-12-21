@@ -104,7 +104,7 @@ func TestMCPSocketTransport(t *testing.T) {
 		writeFile(t, config, fmt.Sprintf(`[server]
 instructions = "./instructions"
 [instances]
-root = %q
+metadata_storage = %q
 [isolation]
 type = "bwrap"
 [execution]
@@ -139,6 +139,7 @@ token_file = "./token"
 transport = "socket"
 url = %q
 [remotes.command]
+transport = 'command'
 command = [%q, %q, %q]
 escape = "none"
 [transfer]
@@ -213,7 +214,7 @@ local_roots = [%q]
 	// stopped server's local process has released its activity lock.
 	archiveCtx, archive := connectGateway(t, exec.Command(binary, "gateway", "--config", func() string {
 		path := filepath.Join(dir, "archive.toml")
-		writeFile(t, path, fmt.Sprintf("[remotes.tcp]\ncommand = [%q,%q,%q]\nescape = 'none'\n", launcher, binary, filepath.Join(dir, "tcp.toml")))
+		writeFile(t, path, fmt.Sprintf("[remotes.tcp]\ntransport = 'command'\ncommand = [%q,%q,%q]\nescape = 'none'\n", launcher, binary, filepath.Join(dir, "tcp.toml")))
 		return path
 	}()))
 	localResult[localInstanceResult](t, localTestGateway{ctx: archiveCtx, session: archive}, "remote_instance_archive", map[string]any{"target": "remote://run@tcp"})
@@ -253,7 +254,7 @@ printf '821|RUNNING|%s|Unknown|Unknown\n' "$(cat "$FAREXEC_SOCKET_SLURM_FIXTURE/
 	writeFile(t, config, fmt.Sprintf(`[server]
 instructions = "./instructions"
 [instances]
-root = %q
+metadata_storage = %q
 [isolation]
 type = "bwrap"
 [execution]

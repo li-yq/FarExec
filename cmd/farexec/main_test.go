@@ -99,17 +99,20 @@ func TestMCPDiscovery(t *testing.T) {
 	marker := filepath.Join(dir, "executor.pid")
 	instructions := filepath.Join(dir, "usage.md")
 	executor := filepath.Join(dir, "executor.toml")
-	writeFile(t, executor, "[server]\ninstructions = './usage.md'\n[instances]\nroot = '/private-executor-root'\n")
+	writeFile(t, executor, "[server]\ninstructions = './usage.md'\n[instances]\nmetadata_storage = '/private-executor-root'\n")
 	writeFile(t, instructions, "First instructions\n")
 	config := fmt.Sprintf(`[remotes.zeta]
+transport = 'command'
 command = [%q, "test-endpoint", "polluted", %q]
 escape = "none"
 description = "Polluted endpoint"
 [remotes.beta]
+transport = 'command'
 command = [%q]
 escape = "none"
 description = "Unavailable endpoint"
 [remotes.alpha]
+transport = 'command'
 command = [%q, "test-endpoint", "executor", %q, %q]
 escape = "none"
 description = "Healthy endpoint"
@@ -200,6 +203,7 @@ func TestMCPDescribeTimeout(t *testing.T) {
 	writeFile(t, config, fmt.Sprintf(`[rpc]
 request_timeout_ms = 300
 [remotes.slow]
+transport = 'command'
 command = [%q, "test-endpoint", "slow", %q]
 escape = "none"
 description = "Slow endpoint"

@@ -15,10 +15,10 @@ const sharedWorkspacesMount = "/workspaces"
 type config struct {
 	Server    map[string]any `toml:"server"`
 	Instances struct {
-		Root            string `toml:"root"`
-		Workdir         string `toml:"workdir"`
-		WorkspaceRoot   string `toml:"workspace_root"`
-		ShareWorkspaces bool   `toml:"share_workspaces"`
+		MetadataStorage  string `toml:"metadata_storage"`
+		WorkspaceMount   string `toml:"workspace_mount"`
+		WorkspaceStorage string `toml:"workspace_storage"`
+		ShareWorkspaces  bool   `toml:"share_workspaces"`
 	} `toml:"instances"`
 	Isolation struct {
 		Type    string   `toml:"type"`
@@ -54,41 +54,41 @@ func OpenWithExecution(configPath string) (*Store, ExecutionConfig, error) {
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&cfg); err != nil {
 		return nil, ExecutionConfig{}, errors.New("invalid executor configuration")
 	}
-	if !absolutePath(cfg.Instances.Root) {
-		return nil, ExecutionConfig{}, errors.New("instances.root must be an absolute path")
+	if !absolutePath(cfg.Instances.MetadataStorage) {
+		return nil, ExecutionConfig{}, errors.New("instances.metadata_storage must be an absolute path")
 	}
-	root := path.Clean(cfg.Instances.Root)
-	workspaceRoot := cfg.Instances.WorkspaceRoot
+	root := path.Clean(cfg.Instances.MetadataStorage)
+	workspaceRoot := cfg.Instances.WorkspaceStorage
 	if workspaceRoot != "" {
 		if !absolutePath(workspaceRoot) {
-			return nil, ExecutionConfig{}, errors.New("instances.workspace_root must be an absolute path")
+			return nil, ExecutionConfig{}, errors.New("instances.workspace_storage must be an absolute path")
 		}
 		workspaceRoot = path.Clean(workspaceRoot)
 		if pathsOverlap(root, workspaceRoot) {
-			return nil, ExecutionConfig{}, errors.New("instances.root and instances.workspace_root must be separate directories")
+			return nil, ExecutionConfig{}, errors.New("instances.metadata_storage and instances.workspace_storage must be separate directories")
 		}
 	}
 	if cfg.Instances.ShareWorkspaces && workspaceRoot == "" {
-		return nil, ExecutionConfig{}, errors.New("instances.share_workspaces requires instances.workspace_root")
+		return nil, ExecutionConfig{}, errors.New("instances.share_workspaces requires instances.workspace_storage")
 	}
-	workdir := cfg.Instances.Workdir
+	workdir := cfg.Instances.WorkspaceMount
 	if workdir == "" {
 		workdir = "/workspace"
 	}
 	if !absolutePath(workdir) {
-		return nil, ExecutionConfig{}, errors.New("instances.workdir must be an absolute sandbox path")
+		return nil, ExecutionConfig{}, errors.New("instances.workspace_mount must be an absolute sandbox path")
 	}
 	workdir = path.Clean(workdir)
 	if workdir == "/" {
-		return nil, ExecutionConfig{}, errors.New("instances.workdir cannot mount over the sandbox root")
+		return nil, ExecutionConfig{}, errors.New("instances.workspace_mount cannot mount over the sandbox root")
 	}
 	for _, reserved := range []string{"/usr", "/bin", "/lib", "/lib64", "/tmp", "/proc", "/dev"} {
 		if workdir == reserved || strings.HasPrefix(workdir, reserved+"/") {
-			return nil, ExecutionConfig{}, errors.New("instances.workdir overlaps a sandbox mount")
+			return nil, ExecutionConfig{}, errors.New("instances.workspace_mount overlaps a sandbox mount")
 		}
 	}
 	if cfg.Instances.ShareWorkspaces && pathsOverlap(workdir, sharedWorkspacesMount) {
-		return nil, ExecutionConfig{}, errors.New("instances.workdir overlaps the shared workspaces mount")
+		return nil, ExecutionConfig{}, errors.New("instances.workspace_mount overlaps the shared workspaces mount")
 	}
 	if cfg.Isolation.Type != "bwrap" {
 		return nil, ExecutionConfig{}, errors.New("isolation.type must be bwrap")

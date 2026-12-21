@@ -14,11 +14,13 @@ func TestLoadConfig(t *testing.T) {
 		wantTimeout            time.Duration
 	}{
 		{name: "empty"},
-		{name: "posix", input: "[remotes.alpha]\ncommand = ['ssh', '-T', 'alpha', 'farexec']\nescape = 'posix'\n[rpc]\nrequest_timeout_ms = 25", wantTimeout: 25 * time.Millisecond},
-		{name: "escape required", input: "[remotes.alpha]\ncommand = ['farexec']", wantError: "escape"},
-		{name: "escape invalid", input: "[remotes.alpha]\ncommand = ['farexec']\nescape = 'shell'", wantError: "escape"},
-		{name: "prefix required", input: "[remotes.alpha]\nescape = 'none'", wantError: "command prefix"},
-		{name: "alias invalid", input: "[remotes.Alpha]\ncommand = ['farexec']\nescape = 'none'", wantError: "alias"},
+		{name: "missing transport", input: "[remotes.alpha]\ncommand = ['farexec']\nescape = 'none'", wantError: "transport"},
+		{name: "empty transport", input: "[remotes.alpha]\ntransport = ''\ncommand = ['farexec']\nescape = 'none'", wantError: "transport"},
+		{name: "posix", input: "[remotes.alpha]\ntransport = 'command'\ncommand = ['ssh', '-T', 'alpha', 'farexec']\nescape = 'posix'\n[rpc]\nrequest_timeout_ms = 25", wantTimeout: 25 * time.Millisecond},
+		{name: "escape required", input: "[remotes.alpha]\ntransport = 'command'\ncommand = ['farexec']", wantError: "escape"},
+		{name: "escape invalid", input: "[remotes.alpha]\ntransport = 'command'\ncommand = ['farexec']\nescape = 'shell'", wantError: "escape"},
+		{name: "prefix required", input: "[remotes.alpha]\ntransport = 'command'\nescape = 'none'", wantError: "command prefix"},
+		{name: "alias invalid", input: "[remotes.Alpha]\ntransport = 'command'\ncommand = ['farexec']\nescape = 'none'", wantError: "alias"},
 		{name: "timeout invalid", input: "[rpc]\nrequest_timeout_ms = 0", wantError: "request_timeout_ms"},
 		{name: "poll wait invalid", input: "[rpc]\npoll_wait_ms = 0", wantError: "poll_wait_ms"},
 		{name: "default yield invalid", input: "[tools]\ndefault_yield_time_ms = -1", wantError: "default_yield_time_ms"},
@@ -89,7 +91,7 @@ func TestSocketConfig(t *testing.T) {
 		{"transport = 'socket'\nurl = 'http://user:fixture-credential@127.0.0.1:8123'", false},
 		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123/api'", false},
 		{"transport = 'socket'\nurl = 'http://127.0.0.1:8123'\ntoken = ''", false},
-		{"command = ['farexec']\nescape = 'none'\nurl = 'http://127.0.0.1:8123'", false},
+		{"transport = 'command'\ncommand = ['farexec']\nescape = 'none'\nurl = 'http://127.0.0.1:8123'", false},
 	} {
 		if err := os.WriteFile(path, []byte("[remotes.alpha]\n"+test.config), 0600); err != nil {
 			t.Fatal(err)

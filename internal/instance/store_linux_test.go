@@ -21,8 +21,8 @@ func testConfig(t *testing.T, root, workdir string) string {
 instructions = "unused.md"
 discovery_extension = { ignored = true }
 [instances]
-root = %q
-workdir = %q
+metadata_storage = %q
+workspace_mount = %q
 [isolation]
 type = "bwrap"
 [execution]
@@ -74,6 +74,9 @@ func TestConfig(t *testing.T) {
 	}
 	base := testConfig(t, root, "/workspace")
 	for _, test := range []struct{ name, old, replacement string }{
+		{"old root", "metadata_storage =", "root ="},
+		{"old workdir", "workspace_mount =", "workdir ="},
+		{"old workspace root", "[isolation]", "workspace_root = '/extra'\n[isolation]"},
 		{"relative root", root, "private-relative"},
 		{"relative workdir", `"/workspace"`, `"workspace"`},
 		{"reserved mount", `"/workspace"`, `"/usr/data"`},
@@ -109,7 +112,7 @@ func TestWorkspaceConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := strings.Replace(testConfig(t, root, tc.workdir), "[isolation]",
-				fmt.Sprintf("workspace_root = %q\nshare_workspaces = %t\n[isolation]", tc.workspaceRoot, tc.share), 1)
+				fmt.Sprintf("workspace_storage = %q\nshare_workspaces = %t\n[isolation]", tc.workspaceRoot, tc.share), 1)
 			if _, err := Open(writeConfig(t, cfg)); err == nil {
 				t.Fatal("invalid workspace config was accepted")
 			}
@@ -121,7 +124,7 @@ func TestSplitWorkspaceCreation(t *testing.T) {
 	base := t.TempDir()
 	root, workspaces := filepath.Join(base, "instances"), filepath.Join(base, "workspaces")
 	cfg := strings.Replace(testConfig(t, root, "/workspace"), "[isolation]",
-		fmt.Sprintf("workspace_root = %q\n[isolation]", workspaces), 1)
+		fmt.Sprintf("workspace_storage = %q\n[isolation]", workspaces), 1)
 	s, err := Open(writeConfig(t, cfg))
 	if err != nil {
 		t.Fatal(err)

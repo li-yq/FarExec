@@ -2,6 +2,16 @@
 
 FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。Gateway 支持本地命令、SSH stdio，以及通过 TCP 或 Unix socket 访问共享 Executor。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 和 Slurm 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。
 
+## 配置升级
+
+Executor 的 `[instances]` 配置按下表改名。只改键名并保留原值时，无需移动数据。加载器拒绝旧键。
+
+| 原键 | 新键 | 含义 |
+|---|---|---|
+| `root` | `metadata_storage` | 宿主机上的实例元数据和 Slurm 记录根目录，必填 |
+| `workspace_root` | `workspace_storage` | 宿主机上的独立工作区根目录，省略时使用实例目录下的 `workspace/` |
+| `workdir` | `workspace_mount` | 实例内的工作区挂载点，默认 `/workspace`。单次命令仍用 `workdir` 指定工作目录 |
+
 ## 构建与测试
 
 需要 Go 1.25 或更新版本。本地执行后端使用 Linux、支持 `--bind-fd` 的 Bubblewrap（`bwrap`）和 Bash。文件传输还需要 GNU tar。主机须允许创建所需的命名空间。在仓库根目录执行以下命令。
@@ -59,7 +69,7 @@ escape = "posix"
 description = "远端测试"
 ```
 
-使用 command transport 的远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
+每个远端都必须显式设置 `transport = "command"` 或 `transport = "socket"`。使用 command transport 的远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
 普通 RPC 和作业提交默认继承调用方期限。未设期限时，Gateway 等待响应、取消或连接断开。可在 Gateway 配置的 `[rpc]` 中分别设置 `request_timeout_ms` 和 `submit_timeout_ms`，两者独立生效，显式值须为正整数。使用 SSH 时可通过 SSH 配置设定连接超时和保活。收到提交结果未知的错误后，先用 `remote_jobs` 核实，再决定是否重新提交。
 
@@ -115,12 +125,12 @@ Server 上的多个 Gateway 共享实例、local 作业和 Slurm 查询缓存。
 
 ## 在本机运行隔离作业
 
-使用上面的 `dev` 配置。Gateway 直接启动本机的 `farexec rpc`，local 后端再通过 bwrap 执行作业。把以下内容追加到本机的 `executor.toml`，将 `root` 替换为当前用户独占的可写绝对目录。修改配置后重启 Gateway 以重新建立 RPC 连接。
+使用上面的 `dev` 配置。Gateway 直接启动本机的 `farexec rpc`，local 后端再通过 bwrap 执行作业。把以下内容追加到本机的 `executor.toml`，将 `metadata_storage` 替换为当前用户独占的可写绝对目录。修改配置后重启 Gateway 以重新建立 RPC 连接。
 
 ```toml
 [instances]
-root = "/absolute/path/to/instances"
-workdir = "/workspace"
+metadata_storage = "/absolute/path/to/instances"
+workspace_mount = "/workspace"
 
 [isolation]
 type = "bwrap"
@@ -158,17 +168,17 @@ type = "local"
 
 ### 分开存储工作区和作业记录
 
-默认把工作区存为 `<instances.root>/<实例名>/workspace/`。要把工作区和实例元数据放在不同的目录或文件系统，可在 Executor 的配置中设定独立根目录。
+默认把工作区存为 `<instances.metadata_storage>/<实例名>/workspace/`。要把工作区和实例元数据放在不同的目录或文件系统，可在 Executor 的配置中设定独立根目录。
 
 ```toml
 [instances]
-root = "/absolute/path/to/instances"
-workspace_root = "/absolute/path/to/workspaces"
-workdir = "/workspace"
+metadata_storage = "/absolute/path/to/instances"
+workspace_storage = "/absolute/path/to/workspaces"
+workspace_mount = "/workspace"
 share_workspaces = true
 ```
 
-设定 `workspace_root` 后，工作区位于 `<workspace_root>/<实例名>/`，实例元数据和 Slurm 记录仍在 `root` 下。两个根目录须互不包含，且各级父目录不能有符号链接。已有实例需要在停止相关作业和 Executor 后，将旧 `workspace/` 的内容迁到对应的新目录，然后再切换配置。
+设定 `workspace_storage` 后，工作区位于 `<workspace_storage>/<实例名>/`，实例元数据和 Slurm 记录仍在 `metadata_storage` 下。两个根目录须互不包含，且各级父目录不能有符号链接。已有实例需要在停止相关作业和 Executor 后，将旧 `workspace/` 的内容迁到对应的新目录，然后再切换配置。
 
 `share_workspaces` 默认关闭。开启后，同一 Executor 下的 local 和 Slurm 作业可以从 `/workspaces/<实例名>/` 读取所有工作区，包括归档实例。自己的工作区仍可通过 `/workspace` 写入。共享挂载会看到源文件的后续更改，适用于彼此信任的实例。文件读写工具及传输端点继续按指定实例访问。运行 Slurm 时，计算节点需要通过相同路径访问两个根目录。
 
@@ -187,7 +197,7 @@ cpus = { default = 1, min = 1, max = 8 }
 
 提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `remote_poll` 续读日志。`remote_jobs` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
 
-Slurm 作业目录使用 `<instances.root>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
+Slurm 作业目录使用 `<instances.metadata_storage>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
 
 提交准备中断可能留下与 `active/` 同级的 `.prepare-<date-hash>/`，这些目录不参与作业列表和归档检查。若旧版在 `active/` 中留下缺少 `job.json` 的目录，列表和归档会报告存储错误。请先核对调度器和记账记录中的 `farexec-<date-hash>` Comment，确认提交情况后再处理遗留目录。
 

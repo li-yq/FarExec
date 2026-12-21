@@ -76,6 +76,7 @@ func TestMCPWithSSHWrapper(t *testing.T) {
 	writeFile(t, launcher, emulatedSSHWrapper)
 	gatewayConfig := filepath.Join(dir, "config.toml")
 	writeFile(t, gatewayConfig, fmt.Sprintf(`[remotes.alpha]
+transport = 'command'
 command = [%q, %q, %q, %q, "farexec"]
 escape = "posix"
 `, sh, launcher, binary, executorConfig))

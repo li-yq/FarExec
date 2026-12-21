@@ -96,7 +96,7 @@ func loadConfig(path string) (config, time.Duration, error) {
 			remote.Token, remote.TokenFile = nil, nil
 			cfg.Remotes[alias] = remote
 			continue
-		case "", "command":
+		case "command":
 			if remote.URL != nil || remote.Token != nil || remote.TokenFile != nil {
 				return cfg, 0, fmt.Errorf("remote %q: command transport excludes url, token and token_file", alias)
 			}

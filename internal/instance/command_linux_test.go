@@ -140,7 +140,7 @@ func TestBwrapSharedWorkspaces(t *testing.T) {
 	base := t.TempDir()
 	root, workspaces := filepath.Join(base, "instances"), filepath.Join(base, "workspaces")
 	cfg := strings.Replace(testConfig(t, root, "/workspace"), "[isolation]",
-		"workspace_root = "+strconv.Quote(workspaces)+"\nshare_workspaces = true\n[isolation]", 1)
+		"workspace_storage = "+strconv.Quote(workspaces)+"\nshare_workspaces = true\n[isolation]", 1)
 	s, err := Open(writeConfig(t, cfg))
 	if err != nil {
 		t.Fatal(err)

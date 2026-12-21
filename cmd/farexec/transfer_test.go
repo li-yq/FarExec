@@ -224,8 +224,8 @@ func transferConfigFixture(t *testing.T, blockPull bool) (localTestGateway, stri
 		writeFile(t, executorConfig, fmt.Sprintf(`[server]
 instructions = "./instructions.md"
 [instances]
-root = %q
-workdir = "/workspace"
+metadata_storage = %q
+workspace_mount = "/workspace"
 [isolation]
 type = "bwrap"
 [execution]
