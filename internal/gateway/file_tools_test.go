@@ -49,7 +49,7 @@ func TestRemoteReadRouting(t *testing.T) {
 			}
 		},
 	})
-	listed := toolResult[fileReadResult](t, session, "remote_read", map[string]any{"path": root, "offset": 2, "limit": 4})
+	listed := toolResult[fileReadResult](t, session, "file_read", map[string]any{"path": root, "offset": 2, "limit": 4})
 	if listed.Kind != "dir" || listed.Offset != 2 || listed.Count != 4 || !listed.Truncated || listed.NextOffset == nil || *listed.NextOffset != 6 || len(listed.Entries) != 4 {
 		t.Fatalf("unexpected directory page: %+v", listed)
 	}
@@ -64,11 +64,11 @@ func TestRemoteReadRouting(t *testing.T) {
 			t.Errorf("entry %d = %+v, want %+v", i, listed.Entries[i], want)
 		}
 	}
-	read := toolResult[fileReadResult](t, session, "remote_read", map[string]any{"path": listed.Entries[0].URI})
+	read := toolResult[fileReadResult](t, session, "file_read", map[string]any{"path": listed.Entries[0].URI})
 	if read.Kind != "file" || read.Content != "one\r\ntwo\nthree" || read.Version != "snapshot" || read.Offset != 1 || read.Count != 3 || read.Truncated || read.NextOffset != nil || read.Entries == nil || len(read.Entries) != 0 {
 		t.Fatalf("unexpected text page: %+v", read)
 	}
-	checkFileToolError(t, session, "remote_read", map[string]any{"path": root + "invalid"}, "invalid directory entry name", "private")
+	checkFileToolError(t, session, "file_read", map[string]any{"path": root + "invalid"}, "invalid directory entry name", "private")
 }
 
 func TestRemoteReadNestedEntryURI(t *testing.T) {
@@ -102,11 +102,11 @@ func TestRemoteFileMutations(t *testing.T) {
 			}
 		},
 	})
-	written := toolResult[fileWriteResult](t, session, "remote_write", map[string]any{"path": path, "content": "", "expected_version": "base"})
+	written := toolResult[fileWriteResult](t, session, "file_write", map[string]any{"path": path, "content": "", "expected_version": "base"})
 	if written.Version != "written" {
 		t.Fatalf("unexpected write result: %+v", written)
 	}
-	preview := toolResult[fileEditResult](t, session, "remote_edit", map[string]any{
+	preview := toolResult[fileEditResult](t, session, "file_edit", map[string]any{
 		"path": path, "edits": []textEdit{{OldText: "line\r\n", NewText: ""}}, "expected_version": "base", "dry_run": true,
 	})
 	if preview.Version != "projected" || preview.Diff != "change preview" || !preview.DryRun || !preview.DiffTruncated {
@@ -129,22 +129,22 @@ func TestRemoteFileValidation(t *testing.T) {
 		"remote://prep@alpha/%2e%2e/file", "remote://prep@alpha/%00", "remote://prep@alpha/file?q=private",
 		"remote://prep:private@alpha/file",
 	} {
-		checkFileToolError(t, session, "remote_read", map[string]any{"path": uri}, "absolute remote path URI", "private")
+		checkFileToolError(t, session, "file_read", map[string]any{"path": uri}, "absolute remote path URI", "private")
 	}
 	for _, tt := range []struct {
 		name string
 		args map[string]any
 		want string
 	}{
-		{"remote_read", map[string]any{"path": path, "offset": 0}, "must be positive"},
-		{"remote_read", map[string]any{"path": path, "limit": -1}, "must be positive"},
-		{"remote_write", map[string]any{"path": path}, "content"},
-		{"remote_write", map[string]any{"path": path, "content": nil}, "content"},
-		{"remote_write", map[string]any{"path": path, "content": strings.Repeat("x", maxFileTextBytes+1)}, "512 KiB"},
-		{"remote_edit", map[string]any{"path": path, "edits": []textEdit{}}, "at least one replacement"},
-		{"remote_edit", map[string]any{"path": path, "edits": []textEdit{{}}}, "nonempty oldText"},
-		{"remote_edit", map[string]any{"path": path, "edits": []map[string]any{{"oldText": "x"}}}, "newText"},
-		{"remote_edit", map[string]any{"path": path, "edits": []map[string]any{{"oldText": "x", "newText": nil}}}, "newText"},
+		{"file_read", map[string]any{"path": path, "offset": 0}, "must be positive"},
+		{"file_read", map[string]any{"path": path, "limit": -1}, "must be positive"},
+		{"file_write", map[string]any{"path": path}, "content"},
+		{"file_write", map[string]any{"path": path, "content": nil}, "content"},
+		{"file_write", map[string]any{"path": path, "content": strings.Repeat("x", maxFileTextBytes+1)}, "512 KiB"},
+		{"file_edit", map[string]any{"path": path, "edits": []textEdit{}}, "at least one replacement"},
+		{"file_edit", map[string]any{"path": path, "edits": []textEdit{{}}}, "nonempty oldText"},
+		{"file_edit", map[string]any{"path": path, "edits": []map[string]any{{"oldText": "x"}}}, "newText"},
+		{"file_edit", map[string]any{"path": path, "edits": []map[string]any{{"oldText": "x", "newText": nil}}}, "newText"},
 	} {
 		checkFileToolError(t, session, tt.name, tt.args, tt.want, "private")
 	}
@@ -171,13 +171,13 @@ func TestRemoteFileErrors(t *testing.T) {
 			return nil, errors.New("private executor detail")
 		},
 	})
-	checkFileToolError(t, session, "remote_write", map[string]any{"path": path, "content": "x", "expected_version": "stale"}, "file version conflict", unknownOutcome)
-	checkFileToolError(t, session, "remote_write", map[string]any{"path": path, "content": "x"}, unknownOutcome, "private")
-	checkFileToolError(t, session, "remote_read", map[string]any{"path": path}, "remote RPC failed", unknownOutcome)
+	checkFileToolError(t, session, "file_write", map[string]any{"path": path, "content": "x", "expected_version": "stale"}, "file version conflict", unknownOutcome)
+	checkFileToolError(t, session, "file_write", map[string]any{"path": path, "content": "x"}, unknownOutcome, "private")
+	checkFileToolError(t, session, "file_read", map[string]any{"path": path}, "remote RPC failed", unknownOutcome)
 	args := map[string]any{"path": path, "edits": []textEdit{{OldText: "x", NewText: "y"}}}
-	checkFileToolError(t, session, "remote_edit", args, unknownOutcome, "private")
+	checkFileToolError(t, session, "file_edit", args, unknownOutcome, "private")
 	args["dry_run"] = true
-	checkFileToolError(t, session, "remote_edit", args, "remote RPC failed", unknownOutcome)
+	checkFileToolError(t, session, "file_edit", args, "remote RPC failed", unknownOutcome)
 }
 
 func TestRemoteEditRejectsOversizedRPCRequestBeforeSending(t *testing.T) {
@@ -199,12 +199,12 @@ func TestRemoteEditRejectsOversizedRPCRequestBeforeSending(t *testing.T) {
 		OldText: strings.Repeat("\x01", maxFileTextBytes),
 		NewText: strings.Repeat("\x02", maxFileTextBytes),
 	}}}
-	checkFileToolError(t, session, "remote_edit", args, "exceeds 4 MiB. Nothing was submitted. Reduce the request size and retry", unknownOutcome)
+	checkFileToolError(t, session, "file_edit", args, "exceeds 4 MiB. Nothing was submitted. Reduce the request size and retry", unknownOutcome)
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("oversized edit reached the handler: %d calls", n)
 	}
 	args["edits"] = []textEdit{{OldText: "x", NewText: "y"}}
-	if result := toolResult[fileEditResult](t, session, "remote_edit", args); result.Version != "updated" || calls.Load() != 1 {
+	if result := toolResult[fileEditResult](t, session, "file_edit", args); result.Version != "updated" || calls.Load() != 1 {
 		t.Fatalf("small edit after overflow: result=%+v calls=%d", result, calls.Load())
 	}
 }

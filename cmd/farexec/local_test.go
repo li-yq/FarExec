@@ -53,7 +53,7 @@ type localJobList struct {
 func TestMCPLocalShortJobReturnsCompleteOutput(t *testing.T) {
 	connect, _ := localGatewayFixture(t)
 	gateway := connect()
-	localResult[localInstanceResult](t, gateway, "remote_instance_create", map[string]any{
+	localResult[localInstanceResult](t, gateway, "instance_create", map[string]any{
 		"target": localRemote, "name": "run",
 	})
 	for _, tc := range []struct {
@@ -64,11 +64,11 @@ func TestMCPLocalShortJobReturnsCompleteOutput(t *testing.T) {
 		{"printf error >&2; exit 7", "error", 7},
 		{":", "", 0},
 	} {
-		got := localResult[localJobResult](t, gateway, "remote_exec", map[string]any{
+		got := localResult[localJobResult](t, gateway, "job_start", map[string]any{
 			"target": localTarget, "command": tc.command, "yield_time_ms": 1000,
 		})
 		if got.Status != "exited" || !got.OutputEOF || got.Output != tc.output || got.ExitCode == nil || *got.ExitCode != tc.code {
-			t.Errorf("remote_exec(%q) returned %+v", tc.command, got)
+			t.Errorf("job_start(%q) returned %+v", tc.command, got)
 		}
 	}
 }
@@ -80,24 +80,24 @@ func TestMCPLocalExecution(t *testing.T) {
 	if remote.Error != "" || remote.Instructions == nil || *remote.Instructions != "Local bwrap test\n" {
 		t.Fatalf("unexpected executor instructions: %+v", remote)
 	}
-	created := localResult[localInstanceResult](t, gateway, "remote_instance_create", map[string]any{
+	created := localResult[localInstanceResult](t, gateway, "instance_create", map[string]any{
 		"target": localRemote, "name": "run", "description": "initial",
 	})
 	if want := (localInstanceResult{URI: localTarget, Name: "run", Description: "initial", Workdir: "/workspace"}); created != want {
 		t.Fatalf("create = %+v, want %+v", created, want)
 	}
-	updated := localResult[localInstanceResult](t, gateway, "remote_instance_update", map[string]any{
+	updated := localResult[localInstanceResult](t, gateway, "instance_update", map[string]any{
 		"target": localTarget, "description": "updated",
 	})
 	created.Description = "updated"
 	if updated != created {
 		t.Fatalf("update = %+v, want %+v", updated, created)
 	}
-	listed := localResult[localInstanceList](t, gateway, "remote_instance_list", map[string]any{"target": localRemote})
+	listed := localResult[localInstanceList](t, gateway, "instance_list", map[string]any{"target": localRemote})
 	if len(listed.Instances) != 1 || listed.Instances[0] != updated {
 		t.Fatalf("list = %+v, want [%+v]", listed, updated)
 	}
-	localToolError(t, gateway, "remote_exec", "unknown executor", map[string]any{
+	localToolError(t, gateway, "job_start", "unknown executor", map[string]any{
 		"target": localTarget, "command": ":", "executor": "missing", "yield_time_ms": 0,
 	})
 
@@ -133,12 +133,12 @@ cat value`, map[string]any{"workdir": "/workspace/state", "executor": "local"})
 	}
 
 	query := map[string]any{"target": localTarget, "status": "exited", "limit": 1}
-	page := localResult[localJobList](t, gateway, "remote_jobs", query)
+	page := localResult[localJobList](t, gateway, "job_list", query)
 	if len(page.Jobs) != 1 || page.NextCursor == "" {
 		t.Fatalf("first job page: %+v", page)
 	}
 	query["cursor"] = page.NextCursor
-	last := localResult[localJobList](t, gateway, "remote_jobs", query)
+	last := localResult[localJobList](t, gateway, "job_list", query)
 	if len(last.Jobs) != 1 || last.NextCursor != "" {
 		t.Fatalf("last job page: %+v", last)
 	}
@@ -151,7 +151,7 @@ cat value`, map[string]any{"workdir": "/workspace/state", "executor": "local"})
 func TestMCPLocalTimeoutAndYield(t *testing.T) {
 	connect, _ := localGatewayFixture(t)
 	gateway := connect()
-	localResult[localInstanceResult](t, gateway, "remote_instance_create", map[string]any{"target": localRemote, "name": "run"})
+	localResult[localInstanceResult](t, gateway, "instance_create", map[string]any{"target": localRemote, "name": "run"})
 
 	sleeper := startLocalJob(t, gateway, "exec sleep 60", map[string]any{"timeout_ms": 200})
 	expired := finishLocalJob(t, gateway, sleeper.Job, sleeper.NextCursor)
@@ -159,11 +159,11 @@ func TestMCPLocalTimeoutAndYield(t *testing.T) {
 		t.Fatalf("unexpected result after runtime timeout: %+v", expired)
 	}
 
-	initial := localResult[localJobResult](t, gateway, "remote_exec", map[string]any{
+	initial := localResult[localJobResult](t, gateway, "job_start", map[string]any{
 		"target": localTarget, "command": "printf 'yielded\\n'", "yield_time_ms": 2000,
 	})
 	if initial.Job == "" || initial.NextCursor == "" {
-		t.Fatalf("remote_exec did not return a job and output cursor: %+v", initial)
+		t.Fatalf("job_start did not return a job and output cursor: %+v", initial)
 	}
 	finished := finishLocalJob(t, gateway, initial.Job, initial.NextCursor)
 	if finished.Status != "exited" || finished.ExitCode == nil || *finished.ExitCode != 0 || initial.Output+finished.Output != "yielded\n" {
@@ -174,7 +174,7 @@ func TestMCPLocalTimeoutAndYield(t *testing.T) {
 func TestMCPLocalCancellationAndArchive(t *testing.T) {
 	connect, _ := localGatewayFixture(t)
 	owner, peer := connect(), connect()
-	localResult[localInstanceResult](t, owner, "remote_instance_create", map[string]any{"target": localRemote, "name": "run"})
+	localResult[localInstanceResult](t, owner, "instance_create", map[string]any{"target": localRemote, "name": "run"})
 	ready := startSleepingJob(t, owner)
 	job := ready.Job
 	waited := owner.poll(t, job, ready.NextCursor, "completion", 20)
@@ -182,22 +182,22 @@ func TestMCPLocalCancellationAndArchive(t *testing.T) {
 		t.Fatalf("job changed when the wait budget expired: %+v", waited)
 	}
 	query := map[string]any{"target": localRemote, "status": "running"}
-	visible := localResult[localJobList](t, owner, "remote_jobs", query)
+	visible := localResult[localJobList](t, owner, "job_list", query)
 	if len(visible.Jobs) != 1 || visible.Jobs[0].Job != job {
 		t.Fatalf("owner job list: %+v", visible)
 	}
-	if hidden := localResult[localJobList](t, peer, "remote_jobs", query); len(hidden.Jobs) != 0 {
+	if hidden := localResult[localJobList](t, peer, "job_list", query); len(hidden.Jobs) != 0 {
 		t.Fatalf("peer saw another connection's job: %+v", hidden)
 	}
 	archive := map[string]any{"target": localTarget}
-	localToolError(t, peer, "remote_instance_archive", "busy", archive)
+	localToolError(t, peer, "instance_archive", "busy", archive)
 	stillRunning := owner.poll(t, job, ready.NextCursor, "output", 0)
 	if stillRunning.Status != "running" || stillRunning.CancelRequested {
 		t.Fatalf("archive attempt affected the active job: %+v", stillRunning)
 	}
 
 	jobArgs := map[string]any{"job": job}
-	cancel := localResult[localJobResult](t, owner, "remote_cancel", jobArgs)
+	cancel := localResult[localJobResult](t, owner, "job_cancel", jobArgs)
 	if !cancel.CancelRequested || cancel.Job != job {
 		t.Fatalf("cancel acknowledgement: %+v", cancel)
 	}
@@ -207,7 +207,7 @@ func TestMCPLocalCancellationAndArchive(t *testing.T) {
 	}
 
 	abandoned := startSleepingJob(t, owner)
-	localToolError(t, peer, "remote_instance_archive", "busy", archive)
+	localToolError(t, peer, "instance_archive", "busy", archive)
 	if err := owner.session.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -217,20 +217,20 @@ func TestMCPLocalCancellationAndArchive(t *testing.T) {
 		if fresh.Job == oldJob {
 			t.Fatalf("reconnected gateway reused old job URI %q", oldJob)
 		}
-		localToolError(t, reconnected, "remote_poll", "unavailable", map[string]any{"job": oldJob, "yield_time_ms": 0})
+		localToolError(t, reconnected, "job_poll", "unavailable", map[string]any{"job": oldJob, "yield_time_ms": 0})
 	}
 	if result := finishLocalJob(t, reconnected, fresh.Job, fresh.NextCursor); result.Status != "exited" || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("new job after reconnect: %+v", result)
 	}
 
-	archived := localResult[localInstanceResult](t, peer, "remote_instance_archive", archive)
+	archived := localResult[localInstanceResult](t, peer, "instance_archive", archive)
 	if !archived.Archived || archived.URI != localTarget {
 		t.Fatalf("archive result: %+v", archived)
 	}
-	if active := localResult[localInstanceList](t, peer, "remote_instance_list", map[string]any{"target": localRemote}); len(active.Instances) != 0 {
+	if active := localResult[localInstanceList](t, peer, "instance_list", map[string]any{"target": localRemote}); len(active.Instances) != 0 {
 		t.Fatalf("active list contains archived instance: %+v", active)
 	}
-	if list := localResult[localInstanceList](t, peer, "remote_instance_list", map[string]any{"target": localRemote, "archived": true}); len(list.Instances) != 1 || list.Instances[0] != archived {
+	if list := localResult[localInstanceList](t, peer, "instance_list", map[string]any{"target": localRemote, "archived": true}); len(list.Instances) != 1 || list.Instances[0] != archived {
 		t.Fatalf("archived instances: %+v, want [%+v]", list, archived)
 	}
 }
@@ -326,7 +326,7 @@ func startLocalJob(t *testing.T, gateway localTestGateway, command string, optio
 	for key, value := range options {
 		args[key] = value
 	}
-	job := localResult[localJobResult](t, gateway, "remote_exec", args)
+	job := localResult[localJobResult](t, gateway, "job_start", args)
 	if job.Instance != "run" || job.Executor != "local" || job.JobID == "" || job.Job != "job://run@dev/local/"+job.JobID || job.NextCursor != "0" || job.Output != "" || job.OutputEOF {
 		t.Fatalf("unexpected job start: %+v", job)
 	}
@@ -345,7 +345,7 @@ func startSleepingJob(t *testing.T, gateway localTestGateway) localJobResult {
 
 func (gateway localTestGateway) poll(t *testing.T, job, cursor, waitFor string, yieldMS int) localJobResult {
 	t.Helper()
-	result := localResult[localJobResult](t, gateway, "remote_poll", map[string]any{
+	result := localResult[localJobResult](t, gateway, "job_poll", map[string]any{
 		"job": job, "cursor": cursor, "wait_for": waitFor, "yield_time_ms": yieldMS,
 	})
 	if result.Job != job || result.NextCursor == "" {

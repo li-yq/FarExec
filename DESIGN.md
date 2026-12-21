@@ -1,6 +1,6 @@
-# farexec 多远端执行系统设计草案
+# farexec 多远端执行系统设计
 
-**版本** v0.6 · **日期** 2026-12-18 · **状态** 分阶段实现中
+**版本** v0.7 · **日期** 2026-12-21 · **状态** 分阶段实现中
 
 `farexec` 让 AI 编程助手通过一组 MCP 工具在多台远端主机上执行命令、编辑文件和传输数据。本文面向本地 Gateway、远端 Executor 和执行后端的实现者。各远端可以独立实现相同接口。
 
@@ -10,7 +10,7 @@
 
 ## 1. 要解决的问题
 
-同一个 Agent 需要在一次对话中操作多台服务器或计算集群。用户在本地配置中注册远端后，所有支持 MCP 的客户端都可通过 `farexec` 使用同一组 `remote_*` 工具。其他客户端可通过 MCP 适配器接入。
+同一个 Agent 需要在一次对话中操作多台服务器或计算集群。用户在本地配置中注册远端后，所有支持 MCP 的客户端都可通过 `farexec` 使用按远端、实例、作业和文件分组的 13 个工具。其他客户端可通过 MCP 适配器接入。
 
 典型流程如下。
 
@@ -71,7 +71,7 @@ pull/push                                       → 实例内执行 → bwrap �
 
 Executor 可用 `[instances].workspace_storage` 将工作区存为 `<workspace_storage>/<instance>/`，实例元数据和 Slurm 记录仍位于 `instances.metadata_storage`。省略该配置时保留实例内嵌的 `workspace/`。在独立工作区根目录下，`share_workspaces = true` 为 local 和 Slurm 作业额外提供只读的 `/workspaces/<instance>/`。此开关适用于同一信任范围的实例。共享的是文件的实时视图，归档实例仍在其中可读。两套后端继续将当前实例的工作区以原路径挂载，文件工具和传输端点维持按实例访问。
 
-**已确定** 参考实现提供底层入口 `farexec exec INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]`。它加载实例配置，按原始参数启动程序，继承标准流并返回退出状态。该入口不创建作业记录，也不处理排队、日志或等待。它与 MCP 的 `remote_exec` 分属不同层次。
+**已确定** 参考实现提供底层入口 `farexec exec INSTANCE [--workdir ABSOLUTE_DIR] -- PROGRAM [ARGS...]`。它加载实例配置，按原始参数启动程序，继承标准流并返回退出状态。该入口不创建作业记录，也不处理排队、日志或等待。它与 MCP 的 `job_start` 分属不同层次。
 
 ```bash
 farexec exec prep -- ls -la /workspace
@@ -224,23 +224,23 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 ## 4. Agent 工具与远端操作
 
-**已确定** 首版共 13 个工具，`remote_instance_update` 仅修改描述。表中 `?` 表示可选字段。RPC 方法名为草案，具体请求和错误字段在实现前随示例固定。
+**已确定** 首版共 13 个工具，`instance_update` 仅修改描述。表中 `?` 表示可选字段。工具名称由单数资源名和操作组成，Gateway 将它们映射到下列 RPC 或本地操作。
 
 | MCP 工具 | 核心参数 | Gateway 下游操作 |
 |---|---|---|
 | `remote_list` | `target?` | 无参数读本地配置，指定远端时调用 `describe` |
-| `remote_instance_list` | `target, archived?` | `instance.list` |
-| `remote_instance_create` | `target, name, description?` | `instance.create` |
-| `remote_instance_update` | `target, description` | `instance.update` |
-| `remote_instance_archive` | `target` | `instance.archive` |
-| `remote_read` | `path, offset?, limit?` | `fs.read` |
-| `remote_write` | `path, content, expected_version?` | `fs.write` |
-| `remote_edit` | `path, edits, expected_version?, dry_run?` | `fs.edit` |
-| `remote_exec` | `target, command, workdir?, executor?, options?, yield_time_ms?, wait_for?, timeout_ms?` | `exec.start`，按预算继续 `exec.poll` |
-| `remote_poll` | `job, cursor?, yield_time_ms?, wait_for?` | 按 URI 调用 `exec.poll` 或查询 Gateway 传输 |
-| `remote_jobs` | `target?, status?, limit?, cursor?` | `exec.list` 或 Gateway 传输列表 |
-| `remote_cancel` | `job` | 按 URI 调用 `exec.cancel` 或停止 Gateway 传输 |
-| `remote_transfer` | `source_base, target_base, files, overwrite?, yield_time_ms?` | Gateway 启动异步传输，使用独立 `pull` / `push` 或本地端点 |
+| `instance_list` | `target, archived?` | `instance.list` |
+| `instance_create` | `target, name, description?` | `instance.create` |
+| `instance_update` | `target, description` | `instance.update` |
+| `instance_archive` | `target` | `instance.archive` |
+| `file_read` | `path, offset?, limit?` | `fs.read` |
+| `file_write` | `path, content, expected_version?` | `fs.write` |
+| `file_edit` | `path, edits, expected_version?, dry_run?` | `fs.edit` |
+| `job_start` | `target, command, workdir?, executor?, options?, yield_time_ms?, wait_for?, timeout_ms?` | `exec.start`，按预算继续 `exec.poll` |
+| `job_poll` | `job, cursor?, yield_time_ms?, wait_for?` | 按 URI 调用 `exec.poll` 或查询 Gateway 传输 |
+| `job_list` | `target?, status?, limit?, cursor?` | `exec.list` 或 Gateway 传输列表 |
+| `job_cancel` | `job` | 按 URI 调用 `exec.cancel` 或停止 Gateway 传输 |
+| `file_transfer` | `source_base, target_base, files, overwrite?, yield_time_ms?` | Gateway 启动异步传输，使用独立 `pull` / `push` 或本地端点 |
 
 ### 4.1 实例和文件
 
@@ -252,9 +252,9 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 文件工具使用完整 URI 指定 `path`，支持分页读取、整文件写入和批量文本替换。
 
-- `remote_read` 读取文本或列出目录。建议文本行号从 1 开始，`limit` 表示最多读取的行数。返回版本标识、实际范围和截断提示。版本标识对应整份文件快照。目录按条目分页，返回类型、原始名称和编码后的 URI。对超长单行明确报告超限，大文件与二进制数据使用传输工具。
-- `remote_write` 创建或整体覆盖文件。建议自动创建缺失的父目录，并返回新版本。
-- `remote_edit` 在一份文件快照上匹配所有 `oldText`。要求编辑列表和匹配串非空，匹配唯一、精确且互不重叠，不隐式转换换行符，任一项失败则整批不写入。成功返回 diff 和新版本。预览模式只返回拟议变化。
+- `file_read` 读取文本或列出目录。建议文本行号从 1 开始，`limit` 表示最多读取的行数。返回版本标识、实际范围和截断提示。版本标识对应整份文件快照。目录按条目分页，返回类型、原始名称和编码后的 URI。对超长单行明确报告超限，大文件与二进制数据使用传输工具。
+- `file_write` 创建或整体覆盖文件。建议自动创建缺失的父目录，并返回新版本。
+- `file_edit` 在一份文件快照上匹配所有 `oldText`。要求编辑列表和匹配串非空，匹配唯一、精确且互不重叠，不隐式转换换行符，任一项失败则整批不写入。成功返回 diff 和新版本。预览模式只返回拟议变化。
 
 以下示例在 `alpha` 的 `prep` 实例中预览对示例脚本的两处修改。
 
@@ -291,13 +291,13 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活跃 local 作业的连接。stdio 连接结束时 Executor 清理所属进程。socket 客户端断线后可重连同一 Server 并继续查询 local 作业。Server 退出时清理这些作业。无法查询时明确报告不可用，不推断退出状态。
 
-`remote_jobs` 根据 `target` 选择查询范围。
+`job_list` 根据 `target` 选择查询范围。
 
 | 调用 | 范围 |
 |---|---|
-| `remote_jobs(target="remote://beta")` | 该远端所有实例，调用 `exec.list` 时省略实例名 |
-| `remote_jobs(target="remote://run@beta")` | 仅该实例，向 `exec.list` 传入实例名 |
-| `remote_jobs()` | 仅当前 Gateway 管理的传输，无远端 RPC |
+| `job_list(target="remote://beta")` | 该远端所有实例，调用 `exec.list` 时省略实例名 |
+| `job_list(target="remote://run@beta")` | 仅该实例，向 `exec.list` 传入实例名 |
+| `job_list()` | 仅当前 Gateway 管理的传输，无远端 RPC |
 
 无参数时明确标注 `scope=gateway_transfers`。每页返回任务 URI、状态、实际可见范围和下一页游标，末页无后续游标。远端列表覆盖可恢复的远端作业和所属 Executor 中的 local 作业。stdio 使用当前连接的 Executor，socket 使用共享 Server 的 Executor。Socket 游标绑定 Server 生命周期。可用 `status` 筛选、`limit` 限制每页条数。续页时保持查询范围和筛选条件不变，传入上页的 `next_cursor` 作为 `cursor`。列表游标与日志游标不可混用。
 
@@ -305,7 +305,7 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 
 ### 4.3 作业和等待
 
-**已确定** 命令执行支持限时等待。第一版不提供运行中的 `remote_stdin` 和交互式 PTY。初版参数表也暂不包含一次性 stdin，脚本可通过文件提供输入。后者如有需要可独立增加。
+**已确定** 命令执行支持限时等待。第一版不提供运行中写入 stdin 和交互式 PTY。初版参数表也暂不包含一次性 stdin，脚本可通过文件提供输入。后者如有需要可独立增加。
 
 | 时间参数 | 控制范围 | 到期行为 |
 |---|---|---|
@@ -318,12 +318,12 @@ local 支持异步运行、轮询和取消，Gateway 不因空闲回收仍有活
 
 **建议** `yield_time_ms=0` 表示取得提交或传输启动回执后立即返回。负值报错，超过上限则按上限等待。提交本身仍需时间。Gateway 以剩余等待预算决定每一轮 `poll` 的长度，单次 RPC 超时应留出网络和处理余量。Gateway 的工具等待上限应与各 harness 的 MCP 超时相适配，拆分内层等待无法延长外层调用期限。
 
-- `wait_for="output"` 在有新输出、传输字节数增加或进入终态时返回。`wait_for="completion"` 可忽略中间日志，等到终态或预算耗尽。两者均应返回可继续查询的结果。`remote_exec` 与 `remote_poll` 均支持此参数，默认等待输出。local 作业首批输出未满一页时，在剩余预算内最多多等 40 ms，以便同时返回短任务的终态。
-- 取消工具等待仅停止后续轮询，允许在途请求自行到期。主动终止任务使用 `remote_cancel`。收到取消请求和已确认任务终止应可区分。
-- Gateway 不在没有调用时主动唤醒 Agent。需要恢复监控时，由客户端再次调用 `remote_poll` 或 `remote_jobs`。
+- `wait_for="output"` 在有新输出、传输字节数增加或进入终态时返回。`wait_for="completion"` 可忽略中间日志，等到终态或预算耗尽。两者均应返回可继续查询的结果。`job_start` 与 `job_poll` 均支持此参数，默认等待输出。local 作业首批输出未满一页时，在剩余预算内最多多等 40 ms，以便同时返回短任务的终态。
+- 取消工具等待仅停止后续轮询，允许在途请求自行到期。主动终止任务使用 `job_cancel`。收到取消请求和已确认任务终止应可区分。
+- Gateway 不在没有调用时主动唤醒 Agent。需要恢复监控时，由客户端再次调用 `job_poll` 或 `job_list`。
 - 命令日志由远端管理，首版将 stdout、stderr 汇入同一输出流。对工具调用方，`cursor` 是不透明的续读位置。只推进到已交付内容的末尾，截断时返回继续读取的标记。作业已结束和日志已读完是两个独立条件。日志来源已关闭，且该游标之后没有其他可读内容时返回 `output_eof=true`。等待完成期间跳过的内容不得推进调用方的游标。local 终态日志最多保留 30 分钟，首次返回输出末页后缩短为最多约 1 分钟。每个 RPC 连接或共享 Server 内的每个 local 执行器为终态日志保留 16 MiB，超过时优先回收已读完的日志，同类按完成顺序回收。摘要仍保留时可查询作业元数据，返回 `output_expired=true`，并在请求的游标落后于末尾时设置 `truncated=true`。
 
-`remote_transfer` 和传输的 `remote_poll` 由 Gateway 本地执行限时等待，不调用 `exec.poll`。传输进度是累计值，无需传入日志游标。
+`file_transfer` 和传输的 `job_poll` 由 Gateway 本地执行限时等待，不调用 `exec.poll`。传输进度是累计值，无需传入日志游标。
 
 ### 4.4 命令作业状态
 
@@ -360,7 +360,7 @@ SSH 使用非 PTY 通道。OpenSSH 会把远端命令交给远端 shell 解析�
 
 ### 5.2 在目标实例提交作业
 
-假设第 6 节的传输已完成，且 `beta` 的使用说明定义了 `batch` 执行后端及 `cpus` 选项。Agent 可用以下参数调用 `remote_exec`。
+假设第 6 节的传输已完成，且 `beta` 的使用说明定义了 `batch` 执行后端及 `cpus` 选项。Agent 可用以下参数调用 `job_start`。
 
 ```json
 {
@@ -382,7 +382,7 @@ Gateway 选择 `beta` 的连接，将实例名与命令发送给远端。`exec.s
 {"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"20261218-k4m7q2vz","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
 ```
 
-Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
+Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `job_poll`。
 
 ```json
 {
@@ -404,7 +404,7 @@ Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次�
 | 调度器暂时查不到作业 | 保留作业引用，报告状态未确认，不据此判定失败或重新提交 |
 | 并发修改命中文件版本冲突 | 保留现有文件，要求重新读取后再决定修改 |
 
-JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自动重放 `exec.start`，MCP 客户端无需生成去重键。Slurm 后端可按第 5.4 节找回已提交的作业。若 Gateway 未收到作业引用，可通过 `remote_jobs` 核对远端记录。恢复已有记录无法保证再次调用 `remote_exec` 时不会重复提交。
+JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自动重放 `exec.start`，MCP 客户端无需生成去重键。Slurm 后端可按第 5.4 节找回已提交的作业。若 Gateway 未收到作业引用，可通过 `job_list` 核对远端记录。恢复已有记录无法保证再次调用 `job_start` 时不会重复提交。
 
 ### 5.4 Slurm 后端
 
@@ -440,7 +440,7 @@ Slurm JobID 可能复用。恢复状态和取消前应核对目标身份，不�
 
 **参考实现** 每批刷新先用 `squeue -h -t all -o "%i|%T|%k|%V|%S"` 查询当前用户的队列。对仍需记账确认的作业，用 `sacct -X -n -P` 批量查 JobID、状态、退出码、Comment 和时间。未知 ID 的恢复使用覆盖提交时刻的记账时间范围，再匹配 Comment。解析时区分无匹配记录与命令失败。
 
-**参考实现** 零等待轮询在后台发起刷新，并立即返回当前快照或状态未确认错误。已有可信状态时，`remote_poll` 随日志返回上次确认的状态及 `poll_error`。没有可信状态时，轮询返回查询错误。`remote_jobs` 仍会列出未确认收到回执的作业引用，此时摘要包含 `poll_error`，待确认后再提供 `status`。
+**参考实现** 零等待轮询在后台发起刷新，并立即返回当前快照或状态未确认错误。已有可信状态时，`job_poll` 随日志返回上次确认的状态及 `poll_error`。没有可信状态时，轮询返回查询错误。`job_list` 仍会列出未确认收到回执的作业引用，此时摘要包含 `poll_error`，待确认后再提供 `status`。
 
 **建议初值** 活跃作业每 5 秒最多刷新一次，单次调度器查询上限 5 秒，连续失败时从 5 秒开始指数退避至 60 秒。等待新输出时可每 500 毫秒检查一次文件。实际等待还受本次 RPC 剩余预算约束。这些数值待集群验证。
 
@@ -524,7 +524,7 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 }
 ```
 
-状态为 `running`、`succeeded`、`failed` 或 `cancelled`。`bytes_transferred` 是累计中转的 tar 字节数，不代表已落盘大小。无需预扫描总量。同一 Gateway 内可继续调用 `remote_poll`。省略 `target` 调用 `remote_jobs` 可分页查询传输记录。
+状态为 `running`、`succeeded`、`failed` 或 `cancelled`。`bytes_transferred` 是累计中转的 tar 字节数，不代表已落盘大小。无需预扫描总量。同一 Gateway 内可继续调用 `job_poll`。省略 `target` 调用 `job_list` 可分页查询传输记录。
 
 ```json
 {
@@ -534,7 +534,7 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 }
 ```
 
-取消工具等待不影响传输。`remote_cancel(job="transfer://b5t3ny2x/k4m7q2vz")` 请求停止中转并清理两端进程，确认终止后才报告已取消，并提示目标端可能存在部分写入。Gateway 退出后无法恢复该任务，重新传输前需核对目标目录。
+取消工具等待不影响传输。`job_cancel(job="transfer://b5t3ny2x/k4m7q2vz")` 请求停止中转并清理两端进程，确认终止后才报告已取消，并提示目标端可能存在部分写入。Gateway 退出后无法恢复该任务，重新传输前需核对目标目录。
 
 ## 7. 待定问题和实现顺序
 
@@ -559,7 +559,7 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 |---|---|---|
 | 1. 通信与发现 | 本地注册、URI、`describe`、RPC 分发 | 离线列出全部描述，指定远端不可达时保留描述并报告错误。同名实例按远端正确路由。验证两种转义模式对空串、空格、单引号、换行和 shell 特殊字符的往返，缺少模式时拒绝加载。单次 RPC 超时后同一连接仍可处理新请求。长轮询期间短请求可先返回，stdout 污染有明确诊断 |
 | 2. 实例与 local | bwrap、`farexec exec`、可配置后端 | 无 Slurm 时仅配置 local 即可运行，未知后端被拒绝。等待到期后可继续轮询，断线后旧引用不会误命中新作业 |
-| 3. 调度与查询 | 通用作业管理、具名执行器、Slurm 提交与恢复 | 验证默认执行器、含连字符的名称、混合列表分页和单实例筛选。排队中继续等待，重启 Gateway 后恢复 Slurm 日志，其他连接的 local 作业不可见 |
+| 3. 调度与查询 | 通用作业管理、具名执行器、Slurm 提交与恢复 | 验证默认执行器、含连字符的名称、混合列表分页和单实例筛选。排队中继续等待，重启 Gateway 后恢复 Slurm 日志，stdio 下其他连接的 local 作业不可见，共享 Server 下可跨连接查询 |
 | 4. 文件工具 | 实例内读写、分页、批量编辑 | local 和 Slurm 报告的持久文件路径均可直接读取，权限与传输一致。重复匹配、重叠编辑和旧版本请求均不改动原文件 |
 | 5. 文件传输 | 本地与远端、跨远端异步中转 | 覆盖 `.`、目录、空格、引号、前导短横线、冲突和本地链接越界。等待到期可列出并轮询进度，显式取消提示部分写入。断流、写满或旧 Gateway 引用不会误报成功 |
 | 6. 客户端接入 | 通过不同 harness 完成第 1 节流程 | 用一个客户端提交 Slurm 作业，另一个客户端恢复查询。新增已部署的远端只修改 Gateway 配置，工具名称和数量保持不变 |

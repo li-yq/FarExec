@@ -151,10 +151,10 @@ local_roots = [%q]
 	}
 	first := connect()
 	for _, name := range []string{"tcp", "unix", "command"} {
-		localResult[localInstanceResult](t, first, "remote_instance_create", map[string]any{"target": "remote://" + name, "name": "run"})
+		localResult[localInstanceResult](t, first, "instance_create", map[string]any{"target": "remote://" + name, "name": "run"})
 	}
 	start := func(g localTestGateway, cmd string) localJobResult {
-		return localResult[localJobResult](t, g, "remote_exec", map[string]any{
+		return localResult[localJobResult](t, g, "job_start", map[string]any{
 			"target": "remote://run@tcp", "command": cmd, "yield_time_ms": 1000,
 		})
 	}
@@ -163,11 +163,11 @@ local_roots = [%q]
 		t.Fatal(err)
 	}
 	second := connect()
-	list := localResult[localJobList](t, second, "remote_jobs", map[string]any{"target": "remote://run@tcp"})
+	list := localResult[localJobList](t, second, "job_list", map[string]any{"target": "remote://run@tcp"})
 	if len(list.Jobs) != 1 || list.Jobs[0].Job != job.Job || list.Jobs[0].Status != "running" {
 		t.Fatalf("job did not survive gateway disconnect: %+v", list)
 	}
-	cancel := localResult[localJobResult](t, second, "remote_cancel", map[string]any{"job": job.Job})
+	cancel := localResult[localJobResult](t, second, "job_cancel", map[string]any{"job": job.Job})
 	if !cancel.CancelRequested {
 		t.Fatalf("cross-gateway cancel: %+v", cancel)
 	}
@@ -217,7 +217,7 @@ local_roots = [%q]
 		writeFile(t, path, fmt.Sprintf("[remotes.tcp]\ntransport = 'command'\ncommand = [%q,%q,%q]\nescape = 'none'\n", launcher, binary, filepath.Join(dir, "tcp.toml")))
 		return path
 	}()))
-	localResult[localInstanceResult](t, localTestGateway{ctx: archiveCtx, session: archive}, "remote_instance_archive", map[string]any{"target": "remote://run@tcp"})
+	localResult[localInstanceResult](t, localTestGateway{ctx: archiveCtx, session: archive}, "instance_archive", map[string]any{"target": "remote://run@tcp"})
 	testPushLock(t, second, unix, roots["unix"])
 	stopUnix()
 	if _, err := os.Lstat(socketPath); !os.IsNotExist(err) {
@@ -271,13 +271,13 @@ sbatch_command = ["sbatch"]
 	}
 	address, stop := socketServerProcess(t, binary, config, "http://127.0.0.1:0")
 	a, b := connect(address), connect(address)
-	localResult[localInstanceResult](t, a, "remote_instance_create", map[string]any{"target": "remote://alpha", "name": "run"})
-	job := localResult[localJobResult](t, a, "remote_exec", map[string]any{
+	localResult[localInstanceResult](t, a, "instance_create", map[string]any{"target": "remote://alpha", "name": "run"})
+	job := localResult[localJobResult](t, a, "job_start", map[string]any{
 		"target": "remote://run@alpha", "command": "true", "yield_time_ms": 0,
 	})
 	assertRunning := func(g localTestGateway) {
 		t.Helper()
-		result := localResult[localJobList](t, g, "remote_jobs", map[string]any{"target": "remote://run@alpha"})
+		result := localResult[localJobList](t, g, "job_list", map[string]any{"target": "remote://run@alpha"})
 		if len(result.Jobs) != 1 || result.Jobs[0].Job != job.Job || result.Jobs[0].Status != "running" {
 			t.Fatalf("shared Slurm job: %+v", result)
 		}
@@ -351,8 +351,8 @@ func testPushLock(t *testing.T, gateway localTestGateway, raw, root string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	archive := map[string]any{"target": "remote://run@unix"}
-	localToolError(t, gateway, "remote_instance_archive", "busy", archive)
-	localResult[localFileChange](t, gateway, "remote_write", map[string]any{"path": "remote://run@unix/workspace/independent", "content": "written during upload"})
+	localToolError(t, gateway, "instance_archive", "busy", archive)
+	localResult[localFileChange](t, gateway, "file_write", map[string]any{"path": "remote://run@unix/workspace/independent", "content": "written during upload"})
 	cancel()
 	_ = writer.CloseWithError(context.Canceled)
 	select {
@@ -365,7 +365,7 @@ func testPushLock(t *testing.T, gateway localTestGateway, raw, root string) {
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		result, err := gateway.session.CallTool(gateway.ctx, &mcp.CallToolParams{Name: "remote_instance_archive", Arguments: archive})
+		result, err := gateway.session.CallTool(gateway.ctx, &mcp.CallToolParams{Name: "instance_archive", Arguments: archive})
 		if err == nil && !result.IsError {
 			return
 		}

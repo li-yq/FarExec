@@ -79,9 +79,9 @@ type fileEditResult struct {
 }
 
 func (d *discovery) addFileTools(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_read", Description: "Read a page of UTF-8 text or list a page of directory entries."}, d.readFile)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_write", Description: "Create or replace a UTF-8 file, optionally checking its version."}, d.writeFile)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_edit", Description: "Apply or preview a batch of exact text replacements in a UTF-8 file."}, d.editFile)
+	mcp.AddTool(server, &mcp.Tool{Name: "file_read", Description: "Read a page of UTF-8 text or list a page of directory entries."}, d.readFile)
+	mcp.AddTool(server, &mcp.Tool{Name: "file_write", Description: "Create or replace a UTF-8 file, optionally checking its version."}, d.writeFile)
+	mcp.AddTool(server, &mcp.Tool{Name: "file_edit", Description: "Apply or preview a batch of exact text replacements in a UTF-8 file."}, d.editFile)
 }
 
 func parseFilePath(raw string) (resource.URI, error) {

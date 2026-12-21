@@ -66,16 +66,16 @@ escape = "none"
 		return localTestGateway{ctx: ctx, session: session}
 	}
 	first := connect()
-	localResult[localInstanceResult](t, first, "remote_instance_create", map[string]any{
+	localResult[localInstanceResult](t, first, "instance_create", map[string]any{
 		"target": localRemote, "name": "run",
 	})
-	localToolError(t, first, "remote_exec", "timeout_ms", map[string]any{
+	localToolError(t, first, "job_start", "timeout_ms", map[string]any{
 		"target": localTarget, "executor": "cpu-batch", "command": "exit 77", "timeout_ms": 10,
 	})
-	localResult[localInstanceResult](t, first, "remote_instance_create", map[string]any{
+	localResult[localInstanceResult](t, first, "instance_create", map[string]any{
 		"target": localRemote, "name": "prep",
 	})
-	prep := localResult[localJobResult](t, first, "remote_exec", map[string]any{
+	prep := localResult[localJobResult](t, first, "job_start", map[string]any{
 		"target": "remote://prep@dev", "command": "printf shared > input",
 		"wait_for": "completion",
 	})
@@ -86,14 +86,14 @@ escape = "none"
 	const logCommand = `test "$(cat /workspaces/prep/input)" = shared || exit 90
 if (printf changed > /workspaces/prep/input) 2>/dev/null; then exit 91; fi
 printf 'start\n'; head -c 70000 /dev/zero | tr '\000' x; printf '\nend\n' >&2; printf 'saved\n' > result.txt; exit 17`
-	start := localResult[localJobResult](t, first, "remote_exec", map[string]any{
+	start := localResult[localJobResult](t, first, "job_start", map[string]any{
 		"target": localTarget, "executor": "cpu-batch", "command": logCommand,
 		"options": map[string]any{"cpus": 1}, "yield_time_ms": 0,
 	})
 	if start.JobID == "" || start.Job != "job://run@dev/cpu-batch/"+start.JobID || start.Status != jobs.Queued {
 		t.Fatalf("unexpected Slurm receipt: %+v", start)
 	}
-	if page := localResult[localJobList](t, first, "remote_jobs", map[string]any{
+	if page := localResult[localJobList](t, first, "job_list", map[string]any{
 		"target": localTarget, "limit": 1,
 	}); len(page.Jobs) != 1 || page.Jobs[0].Job != start.Job || page.NextCursor == "" {
 		t.Fatalf("unexpected mixed job list: %+v", page)
@@ -108,46 +108,46 @@ printf 'start\n'; head -c 70000 /dev/zero | tr '\000' x; printf '\nend\n' >&2; p
 		finished.Output != "start\n"+strings.Repeat("x", 70000)+"\nend\n" {
 		t.Fatalf("unexpected Slurm output, status %s, exit %v, bytes %d", finished.Status, finished.ExitCode, len(finished.Output))
 	}
-	if page := localResult[localJobList](t, second, "remote_jobs", map[string]any{
+	if page := localResult[localJobList](t, second, "job_list", map[string]any{
 		"target": localTarget, "status": jobs.Exited,
 	}); len(page.Jobs) != 1 || page.Jobs[0].Job != start.Job {
 		t.Fatalf("unexpected resumed job list: %+v", page)
 	}
 	output := localResult[struct {
 		Content string `json:"content"`
-	}](t, second, "remote_read", map[string]any{
+	}](t, second, "file_read", map[string]any{
 		"path": localTarget + "/workspace/result.txt",
 	})
 	if strings.TrimSpace(output.Content) != "saved" {
 		t.Fatalf("unexpected Slurm workspace output: %+v", output)
 	}
 
-	held := localResult[localJobResult](t, second, "remote_exec", map[string]any{
+	held := localResult[localJobResult](t, second, "job_start", map[string]any{
 		"target": localTarget, "executor": "held", "command": "exit 88", "yield_time_ms": 0,
 	})
 	t.Cleanup(func() {
 		_, _ = second.session.CallTool(second.ctx, &mcp.CallToolParams{
-			Name: "remote_cancel", Arguments: map[string]any{"job": held.Job},
+			Name: "job_cancel", Arguments: map[string]any{"job": held.Job},
 		})
 	})
-	if ack := localResult[localJobResult](t, second, "remote_cancel", map[string]any{"job": held.Job}); !ack.CancelRequested {
+	if ack := localResult[localJobResult](t, second, "job_cancel", map[string]any{"job": held.Job}); !ack.CancelRequested {
 		t.Fatalf("missing cancel acknowledgement: %+v", ack)
 	}
 	if final := finishLocalJob(t, second, held.Job, "0"); final.Status != jobs.Cancelled || final.Output != "" {
 		t.Fatalf("unexpected held job result: %+v", final)
 	}
 
-	localToolError(t, second, "remote_exec", "submission is unconfirmed", map[string]any{
+	localToolError(t, second, "job_start", "submission is unconfirmed", map[string]any{
 		"target": localTarget, "executor": "recovery", "command": "exit 89", "yield_time_ms": 0,
 	})
-	recovered := localResult[localJobList](t, second, "remote_jobs", map[string]any{
+	recovered := localResult[localJobList](t, second, "job_list", map[string]any{
 		"target": localTarget, "status": jobs.Queued,
 	})
 	if len(recovered.Jobs) != 1 || !strings.HasPrefix(recovered.Jobs[0].Job, "job://run@dev/recovery/") {
 		t.Fatalf("expected a single recovered submission: %+v", recovered)
 	}
 	recoveredJob := recovered.Jobs[0].Job
-	localResult[localJobResult](t, second, "remote_cancel", map[string]any{"job": recoveredJob})
+	localResult[localJobResult](t, second, "job_cancel", map[string]any{"job": recoveredJob})
 	if final := finishLocalJob(t, second, recoveredJob, "0"); final.Status != jobs.Cancelled {
 		t.Fatalf("unexpected recovered job result: %+v", final)
 	}

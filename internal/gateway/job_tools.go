@@ -38,14 +38,14 @@ type execInput struct {
 }
 
 type pollInput struct {
-	Job         string  `json:"job" jsonschema:"Job URI returned by remote_exec, remote_transfer or remote_jobs."`
+	Job         string  `json:"job" jsonschema:"Job URI returned by job_start, file_transfer or job_list."`
 	Cursor      *string `json:"cursor,omitempty" jsonschema:"Log cursor for a remote command job."`
 	YieldTimeMS *int64  `json:"yield_time_ms,omitempty"`
 	WaitFor     *string `json:"wait_for,omitempty" jsonschema:"Wait for output or transfer progress (the default), or wait for completion."`
 }
 
 type cancelInput struct {
-	Job string `json:"job" jsonschema:"Job URI returned by remote_exec, remote_transfer or remote_jobs."`
+	Job string `json:"job" jsonschema:"Job URI returned by job_start, file_transfer or job_list."`
 }
 
 type jobsInput struct {
@@ -112,13 +112,13 @@ type pollParams struct {
 
 func (d *discovery) addJobTools(server *mcp.Server) {
 	snapshotSchema := eitherSchema[jobSnapshot, transfer.Snapshot]()
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_exec", Description: "Start a command in an instance and optionally wait for output."}, d.exec)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_poll", Description: "Wait for job output, transfer progress, or completion.", OutputSchema: snapshotSchema}, d.poll)
+	mcp.AddTool(server, &mcp.Tool{Name: "job_start", Description: "Start a command in an instance and optionally wait for output."}, d.exec)
+	mcp.AddTool(server, &mcp.Tool{Name: "job_poll", Description: "Wait for job output, transfer progress, or completion.", OutputSchema: snapshotSchema}, d.poll)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "remote_jobs", Description: "List visible command jobs on a remote or transfers on this gateway.",
+		Name: "job_list", Description: "List visible command jobs on a remote or transfers on this gateway.",
 		OutputSchema: eitherSchema[jobsResult, transferJobsResult](),
 	}, d.jobs)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_cancel", Description: "Request cancellation of a job or transfer.", OutputSchema: snapshotSchema}, d.cancelJob)
+	mcp.AddTool(server, &mcp.Tool{Name: "job_cancel", Description: "Request cancellation of a job or transfer.", OutputSchema: snapshotSchema}, d.cancelJob)
 }
 
 func eitherSchema[A, B any]() *jsonschema.Schema {

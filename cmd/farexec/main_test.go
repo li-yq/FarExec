@@ -137,9 +137,10 @@ description = "Healthy endpoint"
 	}
 	slices.Sort(names)
 	want := []string{
-		"remote_cancel", "remote_edit", "remote_exec", "remote_instance_archive", "remote_instance_create",
-		"remote_instance_list", "remote_instance_update", "remote_jobs", "remote_list", "remote_poll",
-		"remote_read", "remote_transfer", "remote_write",
+		"file_edit", "file_read", "file_transfer", "file_write",
+		"instance_archive", "instance_create", "instance_list", "instance_update",
+		"job_cancel", "job_list", "job_poll", "job_start",
+		"remote_list",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("unexpected tool list: %v", names)

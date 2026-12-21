@@ -2,7 +2,16 @@
 
 FarExec 让 MCP 客户端通过一个本地 Gateway 访问多个远端。Gateway 支持本地命令、SSH stdio，以及通过 TCP 或 Unix socket 访问共享 Executor。当前提供 13 个工具，可发现远端、管理持久实例、运行 local 和 Slurm 作业、读写文本文件，并在实例之间或实例与本机之间传输文件。
 
-## 配置升级
+## MCP 工具与升级
+
+| 对象 | 工具 |
+|---|---|
+| 远端 | `remote_list` |
+| 实例 | `instance_list`、`instance_create`、`instance_update`、`instance_archive` |
+| 作业 | `job_start`、`job_list`、`job_poll`、`job_cancel` |
+| 文件 | `file_read`、`file_write`、`file_edit`、`file_transfer` |
+
+升级时请同步更新 Gateway、Executor、站点说明和 MCP 客户端的工具权限列表。旧工具名没有别名。重启 Gateway，让客户端重新发现工具。使用共享 Server 时，请先等 local 作业和传输结束再重启 Server。
 
 Executor 的 `[instances]` 配置按下表改名。只改键名并保留原值时，无需移动数据。加载器拒绝旧键。
 
@@ -71,7 +80,7 @@ description = "远端测试"
 
 每个远端都必须显式设置 `transport = "command"` 或 `transport = "socket"`。使用 command transport 的远端必须指定 `escape`。直接传递 argv 时选 `none`，动态参数恰好经过一次 POSIX shell 解析时选 `posix`。Gateway 原样使用配置里的命令前缀。请只使用可信配置，并确保远端非交互式登录不会向 stdout 输出额外文本。
 
-普通 RPC 和作业提交默认继承调用方期限。未设期限时，Gateway 等待响应、取消或连接断开。可在 Gateway 配置的 `[rpc]` 中分别设置 `request_timeout_ms` 和 `submit_timeout_ms`，两者独立生效，显式值须为正整数。使用 SSH 时可通过 SSH 配置设定连接超时和保活。收到提交结果未知的错误后，先用 `remote_jobs` 核实，再决定是否重新提交。
+普通 RPC 和作业提交默认继承调用方期限。未设期限时，Gateway 等待响应、取消或连接断开。可在 Gateway 配置的 `[rpc]` 中分别设置 `request_timeout_ms` 和 `submit_timeout_ms`，两者独立生效，显式值须为正整数。使用 SSH 时可通过 SSH 配置设定连接超时和保活。收到提交结果未知的错误后，先用 `job_list` 核实，再决定是否重新提交。
 
 排查失败时可查看 Gateway 和 Executor 的 stderr。Gateway 将 RPC 连接的 stderr 实时转发到自身的 stderr，并单独记录 RPC 失败。多个远端的诊断输出可能交错。传输失败时，Gateway 记录失败的阶段及两端最近 4 KiB 的 stderr。MCP、JSON-RPC 和归档数据继续通过各自的 stdout 通道传递。
 
@@ -148,19 +157,19 @@ type = "local"
 
 | 工具 | 参数 |
 |---|---|
-| `remote_instance_create` | `{"target":"remote://dev","name":"demo"}` |
-| `remote_instance_update` | `{"target":"remote://demo@dev","description":"本机测试"}` |
-| `remote_instance_list` | `{"target":"remote://dev"}` |
-| `remote_exec` | `{"target":"remote://demo@dev","command":"echo ready && sleep 2 && pwd > result.txt && cat result.txt","yield_time_ms":0}` |
-| `remote_jobs` | `{"target":"remote://dev"}` |
-| `remote_poll` | `{"job":"<job>","cursor":"<cursor>","wait_for":"completion","yield_time_ms":5000}` |
-| `remote_cancel` | `{"job":"<job>"}`（仅在希望中止任务时调用） |
+| `instance_create` | `{"target":"remote://dev","name":"demo"}` |
+| `instance_update` | `{"target":"remote://demo@dev","description":"本机测试"}` |
+| `instance_list` | `{"target":"remote://dev"}` |
+| `job_start` | `{"target":"remote://demo@dev","command":"echo ready && sleep 2 && pwd > result.txt && cat result.txt","yield_time_ms":0}` |
+| `job_list` | `{"target":"remote://dev"}` |
+| `job_poll` | `{"job":"<job>","cursor":"<cursor>","wait_for":"completion","yield_time_ms":5000}` |
+| `job_cancel` | `{"job":"<job>"}`（仅在希望中止任务时调用） |
 
-`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `remote_exec` 和 `remote_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。command 模式下，local 作业和日志只在原 RPC 连接上可查。socket 模式下，能访问同一 Server 的客户端均可查询和取消 local 作业，断线后作业继续运行。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
+`yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `job_start` 和 `job_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。command 模式下，local 作业和日志只在原 RPC 连接上可查。socket 模式下，能访问同一 Server 的客户端均可查询和取消 local 作业，断线后作业继续运行。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
 
 新作业使用 8 位小写 Base32 随机串。local ID 形如 `j-k4m7q2vz`，Slurm ID 形如 `20261221-k4m7q2vz`，日期为 UTC。传输引用形如 `transfer://b5t3ny2x/k4m7q2vz`。请保存完整的 `job` URI 用于查询和取消。
 
-查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。作业结束后，从返回最后一页起约 1 分钟回收剩余日志，未读完的日志最多保留 30 分钟。每个 local 执行器在所属 RPC 连接或共享 Server 上最多为已完成作业保留 16 MiB 日志，超过时先回收已读完的日志，同类按完成顺序回收。每个 local 执行器在所属 RPC 连接或共享 Server 上最多保留最近完成的 4096 条摘要，淘汰摘要也会释放对应日志。摘要保留期间，轮询仍会返回作业状态和退出码，`output_expired=true` 表示日志已回收。需要完整或长期保存的日志请写入工作区。
+查询命令作业时给 `job_list` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。作业结束后，从返回最后一页起约 1 分钟回收剩余日志，未读完的日志最多保留 30 分钟。每个 local 执行器在所属 RPC 连接或共享 Server 上最多为已完成作业保留 16 MiB 日志，超过时先回收已读完的日志，同类按完成顺序回收。每个 local 执行器在所属 RPC 连接或共享 Server 上最多保留最近完成的 4096 条摘要，淘汰摘要也会释放对应日志。摘要保留期间，轮询仍会返回作业状态和退出码，`output_expired=true` 表示日志已回收。需要完整或长期保存的日志请写入工作区。
 
 作业结束后可以在 Executor 所在主机上直接查看持久文件。此命令继承标准流并返回程序退出码，不创建作业记录。
 
@@ -197,9 +206,9 @@ sbatch_command = ["sbatch", "--no-requeue", "--cpus-per-task={cpus}"]
 cpus = { default = 1, min = 1, max = 8 }
 ```
 
-提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `remote_poll` 续读日志。`remote_jobs` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
+提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `job_poll` 续读日志。`job_list` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
 
-Slurm 作业目录使用 `<instances.metadata_storage>/<实例名>/jobs/<执行器>/{active,done}/<job_id>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
+Slurm 作业目录使用 `<instances.metadata_storage>/<实例名>/jobs/<执行器>/{active,done}/<job_id>/`。终态持久化后目录移入 `done`，作业引用保持有效。`job_list(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
 
 提交准备中断可能留下与 `active/` 同级的 `.prepare-<job_id>/`，这些目录不参与作业列表和归档检查。若旧版在 `active/` 中留下缺少 `job.json` 的目录，列表和归档会报告存储错误。请先按作业 ID 在调度器和记账记录中核对 Comment，确认提交情况后再处理遗留目录。
 
@@ -213,20 +222,20 @@ Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读�
 
 | 工具 | 参数 |
 |---|---|
-| `remote_read` | `{"path":"remote://demo@dev/workspace/"}` |
-| `remote_write` | `{"path":"remote://demo@dev/workspace/src/settings.txt","content":"workers=2\nmode=local\n"}` |
-| `remote_read` | `{"path":"remote://demo@dev/workspace/src/settings.txt","offset":1,"limit":1}` |
-| `remote_edit` | `{"path":"remote://demo@dev/workspace/src/settings.txt","expected_version":"<version>","edits":[{"oldText":"workers=2","newText":"workers=4"}],"dry_run":true}` |
+| `file_read` | `{"path":"remote://demo@dev/workspace/"}` |
+| `file_write` | `{"path":"remote://demo@dev/workspace/src/settings.txt","content":"workers=2\nmode=local\n"}` |
+| `file_read` | `{"path":"remote://demo@dev/workspace/src/settings.txt","offset":1,"limit":1}` |
+| `file_edit` | `{"path":"remote://demo@dev/workspace/src/settings.txt","expected_version":"<version>","edits":[{"oldText":"workers=2","newText":"workers=4"}],"dry_run":true}` |
 
 将 `<version>` 替换成读取结果中的 `version`。预览后使用**原文件版本**并将 `dry_run` 改为 `false` 提交。版本冲突时先重新读取。批量替换对同一份原文精确匹配，任意一项缺失、重复或重叠都会拒绝整批修改。删除文本时显式填写 `"newText":""`。差异摘要最多 8 KiB，`diff_truncated=true` 表示只展示了部分变化。
 
 文件工具面向不超过 512 KiB 且无 NUL 的 UTF-8 文本。分页从 1 开始，文本按行、目录按条目计数。每页默认 200 项，文本每页最多 128 KiB，单行超过此限制时会报错。用 `next_offset` 继续读取，文本的 `version` 始终代表整个文件。编辑请求经过 JSON 编码后仍受 4 MiB 的 RPC 消息上限约束。
 
-写入和编辑仅支持持久工作区。相同实例上的 FarExec 文件写操作串行执行，文件传入、直接运行的命令及其他外部写入者不参与这把锁，请由调用方协调目标路径，避免并发覆盖。如果写入结果未知，先用 `remote_read` 核对内容与版本，避免重复执行。
+写入和编辑仅支持持久工作区。相同实例上的 FarExec 文件写操作串行执行，文件传入、直接运行的命令及其他外部写入者不参与这把锁，请由调用方协调目标路径，避免并发覆盖。如果写入结果未知，先用 `file_read` 核对内容与版本，避免重复执行。
 
 ## 传输目录与二进制文件
 
-在同一远端创建第二个实例 `copy`，然后调用 `remote_transfer`。以下示例从 `demo` 中复制之前创建的目录和文件。跨远端时只需把目标换成另一台已配置远端的实例 URI。
+在同一远端创建第二个实例 `copy`，然后调用 `file_transfer`。以下示例从 `demo` 中复制之前创建的目录和文件。跨远端时只需把目标换成另一台已配置远端的实例 URI。
 
 ```json
 {
@@ -241,9 +250,9 @@ Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读�
 
 | MCP 调用 | 行为 |
 |---|---|
-| `remote_jobs()` | 列出当前 Gateway 的传输任务 |
-| `remote_poll(job="<transfer URI>", wait_for="completion", yield_time_ms=5000)` | 最多等待 5 秒，返回状态和累计 tar 字节数 |
-| `remote_cancel(job="<transfer URI>")` | 请求终止中转，随后轮询确认终态 |
+| `job_list()` | 列出当前 Gateway 的传输任务 |
+| `job_poll(job="<transfer URI>", wait_for="completion", yield_time_ms=5000)` | 最多等待 5 秒，返回状态和累计 tar 字节数 |
+| `job_cancel(job="<transfer URI>")` | 请求终止中转，随后轮询确认终态 |
 
 使用返回的 `transfer://` 引用在同一 Gateway 内查询。每个 Gateway 保留最近完成的 1024 条传输摘要。列表按提交时间倒序排列，游标对应的记录已淘汰时需重新查询第一页。只有 `succeeded` 表示传输成功。`bytes_transferred` 是 Gateway 中转的 tar 字节数，包括归档头和填充。目标写满时，目标端仍可能读完归档，因此应以最终状态判断是否写入成功。失败、取消或 Gateway 退出后，目标可能已有部分文件，重试前请先核对。当前没有目录回滚、断点续传或跨 Gateway 恢复。
 
@@ -260,7 +269,7 @@ local_roots = ["/absolute/path/to/exchange"]
 
 ### 归档
 
-最后可调用 `remote_instance_archive(target="remote://demo@dev")`。归档为不可逆的只读封存，重复调用成功。运行中的命令、文件写入、传入和 Slurm 提交会阻止归档。归档后仍可读取和导出，不能再提交命令、写入、编辑或导入。使用 `remote_instance_list(target="remote://dev", archived=true)` 查看归档实例。
+最后可调用 `instance_archive(target="remote://demo@dev")`。归档为不可逆的只读封存，重复调用成功。运行中的命令、文件写入、传入和 Slurm 提交会阻止归档。归档后仍可读取和导出，不能再提交命令、写入、编辑或导入。使用 `instance_list(target="remote://dev", archived=true)` 查看归档实例。
 
 归档会检查实例下各执行器的持久活动记录，包括已从配置中移除的执行器。排队、运行或正在取消的作业会阻止归档。调度器查询失败、作业身份不明确或检查期间新增活动时，请稍后重试。归档不会自动取消作业或等待作业结束。
 

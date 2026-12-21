@@ -124,13 +124,13 @@ func TestInstanceToolRouting(t *testing.T) {
 			return instanceListResult{Instances: []instanceInfo{archived}}, nil
 		},
 	})
-	created := toolResult[instanceInfo](t, session, "remote_instance_create", map[string]any{
+	created := toolResult[instanceInfo](t, session, "instance_create", map[string]any{
 		"target": "remote://alpha", "name": "prep", "description": "notes",
 	})
 	if created.URI != "remote://prep@alpha" || created.Name != "prep" || created.Workdir != "/workspace" {
 		t.Fatalf("unexpected instance: %+v", created)
 	}
-	listed := toolResult[instanceListResult](t, session, "remote_instance_list", map[string]any{
+	listed := toolResult[instanceListResult](t, session, "instance_list", map[string]any{
 		"target": "remote://beta", "archived": true,
 	})
 	if len(listed.Instances) != 1 || listed.Instances[0].URI != "remote://prep@beta" || !listed.Instances[0].Archived {
@@ -141,9 +141,9 @@ func TestInstanceToolRouting(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"remote_instance_update", map[string]any{"target": "remote://prep@alpha", "description": ""}, "instance does not exist"},
-		{"remote_instance_archive", map[string]any{"target": "remote://prep@alpha"}, "outcome of the operation is unknown"},
-		{"remote_instance_archive", map[string]any{"target": "remote://alpha"}, "target must be an instance URI"},
+		{"instance_update", map[string]any{"target": "remote://prep@alpha", "description": ""}, "instance does not exist"},
+		{"instance_archive", map[string]any{"target": "remote://prep@alpha"}, "outcome of the operation is unknown"},
+		{"instance_archive", map[string]any{"target": "remote://alpha"}, "target must be an instance URI"},
 	} {
 		result := callTool(t, session, tt.name, tt.args)
 		if !result.IsError || len(result.Content) != 1 {
@@ -210,14 +210,14 @@ func TestJobToolsPollBudgetAndCursor(t *testing.T) {
 			return nil, rpc.ErrMethodNotFound
 		},
 	})
-	started := toolResult[jobSnapshot](t, session, "remote_exec", map[string]any{
+	started := toolResult[jobSnapshot](t, session, "job_start", map[string]any{
 		"target": "remote://prep@alpha", "command": "echo hi", "workdir": "/workspace", "executor": "configured",
 		"options": json.RawMessage(`{"large":9007199254740993}`), "timeout_ms": 500, "yield_time_ms": 0,
 	})
 	if started.Job != job || started.NextCursor != "0" || started.Output != "" || polls.Load() != 0 {
 		t.Fatalf("unexpected submission receipt: %+v", started)
 	}
-	polled := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{
+	polled := toolResult[jobSnapshot](t, session, "job_poll", map[string]any{
 		"job": job, "cursor": "7", "wait_for": "completion", "yield_time_ms": 2000,
 	})
 	if polled.Job != job || polled.Output != largeLog || polled.NextCursor != "180007" || !polled.Truncated || polled.OutputEOF || polls.Load() != 2 {
@@ -227,16 +227,16 @@ func TestJobToolsPollBudgetAndCursor(t *testing.T) {
 		{"target": "remote://alpha"},
 		{"target": "remote://prep@alpha", "status": "running", "limit": 1, "cursor": "page"},
 	} {
-		listed := toolResult[jobsResult](t, session, "remote_jobs", args)
+		listed := toolResult[jobsResult](t, session, "job_list", args)
 		if listed.Scope != "executor_connection" || listed.Target != args["target"] || listed.NextCursor != "next" || len(listed.Jobs) != 1 || listed.Jobs[0].Job != job {
 			t.Fatalf("wrong job list: %+v", listed)
 		}
 	}
-	cancelled := toolResult[jobSnapshot](t, session, "remote_cancel", map[string]any{"job": job})
+	cancelled := toolResult[jobSnapshot](t, session, "job_cancel", map[string]any{"job": job})
 	if cancelled.Job != job || cancelled.Status != "running" || !cancelled.CancelRequested {
 		t.Fatalf("unexpected cancel receipt: %+v", cancelled)
 	}
-	if offline := toolResult[transferJobsResult](t, session, "remote_jobs", nil); offline.Scope != "gateway_transfers" || offline.Jobs == nil || len(offline.Jobs) != 0 {
+	if offline := toolResult[transferJobsResult](t, session, "job_list", nil); offline.Scope != "gateway_transfers" || offline.Jobs == nil || len(offline.Jobs) != 0 {
 		t.Fatalf("unexpected gateway job list: %+v", offline)
 	}
 }
@@ -317,15 +317,15 @@ func TestJobToolsExecutorRoutingAndQueuedWait(t *testing.T) {
 			return nil, rpc.ErrMethodNotFound
 		},
 	})
-	started := toolResult[jobSnapshot](t, session, "remote_exec", map[string]any{"target": "remote://prep@alpha", "command": ":"})
+	started := toolResult[jobSnapshot](t, session, "job_start", map[string]any{"target": "remote://prep@alpha", "command": ":"})
 	if started.Job != job || started.Executor != "batch" || started.Status != "running" || started.Output != "ready\n" || outputPolls.Load() != 2 {
 		t.Fatalf("unexpected exec result: %+v, polls=%d", started, outputPolls.Load())
 	}
-	completed := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{"job": job, "cursor": "6", "wait_for": "completion"})
+	completed := toolResult[jobSnapshot](t, session, "job_poll", map[string]any{"job": job, "cursor": "6", "wait_for": "completion"})
 	if completed.Job != job || completed.Status != "failed" || completed.Output != "failed\n" || completed.ExitCode != nil || completionPolls.Load() != 2 {
 		t.Fatalf("unexpected completion result: %+v, polls=%d", completed, completionPolls.Load())
 	}
-	cancelled := toolResult[jobSnapshot](t, session, "remote_cancel", map[string]any{"job": job})
+	cancelled := toolResult[jobSnapshot](t, session, "job_cancel", map[string]any{"job": job})
 	if cancelled.Job != job || cancelled.Status != "queued" || !cancelled.CancelRequested {
 		t.Fatalf("unexpected cancel receipt: %+v", cancelled)
 	}
@@ -370,7 +370,7 @@ func TestJobListSummariesAndScope(t *testing.T) {
 		Scope      string           `json:"scope"`
 		NextCursor string           `json:"next_cursor"`
 	}
-	listed := toolResult[listOutput](t, session, "remote_jobs", map[string]any{"target": "remote://alpha", "limit": 2})
+	listed := toolResult[listOutput](t, session, "job_list", map[string]any{"target": "remote://alpha", "limit": 2})
 	if listed.Scope != "remote_jobs" || listed.NextCursor != "page" || len(listed.Jobs) != 2 {
 		t.Fatalf("unexpected job list: %+v", listed)
 	}
@@ -383,7 +383,7 @@ func TestJobListSummariesAndScope(t *testing.T) {
 	if !reflect.DeepEqual(listed.Jobs, want) {
 		t.Fatalf("unexpected job summaries: %v", listed.Jobs)
 	}
-	last := toolResult[listOutput](t, session, "remote_jobs", map[string]any{"target": "remote://alpha", "limit": 2, "cursor": listed.NextCursor})
+	last := toolResult[listOutput](t, session, "job_list", map[string]any{"target": "remote://alpha", "limit": 2, "cursor": listed.NextCursor})
 	unconfirmed := []map[string]any{{
 		"instance": "prep", "executor": "batch", "job_id": "unconfirmed", "job": "job://prep@alpha/batch/unconfirmed",
 		"exit_code": nil, "poll_error": "Slurm submission is unconfirmed",
@@ -391,7 +391,7 @@ func TestJobListSummariesAndScope(t *testing.T) {
 	if last.Scope != "remote_jobs" || last.NextCursor != "" || !reflect.DeepEqual(last.Jobs, unconfirmed) {
 		t.Fatalf("unexpected last page: %+v", last)
 	}
-	empty := toolResult[jobsResult](t, session, "remote_jobs", map[string]any{"target": "remote://prep@beta", "status": "timed_out"})
+	empty := toolResult[jobsResult](t, session, "job_list", map[string]any{"target": "remote://prep@beta", "status": "timed_out"})
 	if empty.Scope != "executor_connection" || empty.Target != "remote://prep@beta" || empty.Jobs == nil || len(empty.Jobs) != 0 {
 		t.Fatalf("unexpected instance job list: %+v", empty)
 	}
@@ -406,7 +406,7 @@ func TestJobListRejectsInvalidStatus(t *testing.T) {
 					return jobsResult{Scope: "remote_jobs", Jobs: []jobSummary{s}}, nil
 				},
 			})
-			assertToolError(t, session, "remote_jobs", map[string]any{"target": "remote://alpha"}, "invalid job status")
+			assertToolError(t, session, "job_list", map[string]any{"target": "remote://alpha"}, "invalid job status")
 		})
 	}
 }
@@ -441,14 +441,14 @@ func TestExecWaitForCompletion(t *testing.T) {
 		},
 	})
 	args := map[string]any{"target": "remote://prep@alpha", "command": ":", "wait_for": "invalid"}
-	assertToolError(t, session, "remote_exec", args, "wait_for")
+	assertToolError(t, session, "job_start", args, "wait_for")
 	args["wait_for"], args["yield_time_ms"] = "completion", 0
-	got := toolResult[jobSnapshot](t, session, "remote_exec", args)
+	got := toolResult[jobSnapshot](t, session, "job_start", args)
 	if got.Status != "running" || starts.Load() != 1 || polls.Load() != 0 {
 		t.Fatalf("zero-yield exec = %+v, starts = %d, polls = %d", got, starts.Load(), polls.Load())
 	}
 	delete(args, "yield_time_ms")
-	got = toolResult[jobSnapshot](t, session, "remote_exec", args)
+	got = toolResult[jobSnapshot](t, session, "job_start", args)
 	if got.Status != "exited" || got.Output != "firstlast" || !got.OutputEOF || polls.Load() != 2 {
 		t.Fatalf("completion exec = %+v, polls = %d", got, polls.Load())
 	}
@@ -470,7 +470,7 @@ func TestExecKeepsReceiptWhenPollingFails(t *testing.T) {
 			return nil, rpc.ErrMethodNotFound
 		},
 	})
-	result := toolResult[jobSnapshot](t, session, "remote_exec", map[string]any{"target": "remote://prep@alpha", "command": ":"})
+	result := toolResult[jobSnapshot](t, session, "job_start", map[string]any{"target": "remote://prep@alpha", "command": ":"})
 	if result.Job != "job://prep@alpha/j-123" || result.Status != "running" || result.NextCursor != "0" ||
 		result.PollError == "" || strings.Contains(result.PollError, "private") {
 		t.Fatalf("submission receipt lost or leaked internal details: %+v", result)
@@ -519,13 +519,13 @@ func TestJobToolsPollErrors(t *testing.T) {
 			return s, nil
 		},
 	})
-	started := toolResult[jobSnapshot](t, session, "remote_exec", map[string]any{"target": "remote://prep@alpha", "command": ":"})
+	started := toolResult[jobSnapshot](t, session, "job_start", map[string]any{"target": "remote://prep@alpha", "command": ":"})
 	if started.Status != "queued" || started.PollError != warning {
 		t.Fatalf("unexpected submission warning: %+v", started)
 	}
 	for _, tc := range []struct{ id, output, cursor string }{{"stale", "", "0"}, {"later", "log\n", "4"}} {
 		job := "job://prep@alpha/batch/" + tc.id
-		polled := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{"job": job, "wait_for": "completion"})
+		polled := toolResult[jobSnapshot](t, session, "job_poll", map[string]any{"job": job, "wait_for": "completion"})
 		wantWarning := warning
 		if tc.id == "later" {
 			wantWarning = "alpha exec.poll: " + warning
@@ -537,11 +537,11 @@ func TestJobToolsPollErrors(t *testing.T) {
 	if stalePolls.Load() != 1 || laterPolls.Load() != 2 {
 		t.Errorf("unexpected poll counts: stale=%d, later=%d", stalePolls.Load(), laterPolls.Load())
 	}
-	expired := toolResult[jobSnapshot](t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/expired"})
+	expired := toolResult[jobSnapshot](t, session, "job_poll", map[string]any{"job": "job://prep@alpha/batch/expired"})
 	if !expired.OutputExpired || !expired.OutputEOF || !expired.Truncated || expired.NextCursor != "4" {
 		t.Fatalf("expired output metadata = %+v", expired)
 	}
-	assertToolError(t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/unknown"}, warning)
-	assertToolError(t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/wrong-executor"}, "invalid job snapshot")
-	assertToolError(t, session, "remote_poll", map[string]any{"job": "job://prep@alpha/batch/unconfirmed"}, "invalid job status")
+	assertToolError(t, session, "job_poll", map[string]any{"job": "job://prep@alpha/batch/unknown"}, warning)
+	assertToolError(t, session, "job_poll", map[string]any{"job": "job://prep@alpha/batch/wrong-executor"}, "invalid job snapshot")
+	assertToolError(t, session, "job_poll", map[string]any{"job": "job://prep@alpha/batch/unconfirmed"}, "invalid job status")
 }

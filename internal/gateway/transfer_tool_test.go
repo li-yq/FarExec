@@ -64,14 +64,14 @@ esac
 	})
 	start := func(base string) transfer.Snapshot {
 		t.Helper()
-		return toolResult[transfer.Snapshot](t, session, "remote_transfer", map[string]any{
+		return toolResult[transfer.Snapshot](t, session, "file_transfer", map[string]any{
 			"source_base": base, "target_base": "remote://run@alpha/target%20dir",
 			"files": []string{"*.csv", "-name"}, "overwrite": true, "yield_time_ms": 0,
 		})
 	}
 	poll := func(job, waitFor string, yield int) transfer.Snapshot {
 		t.Helper()
-		return toolResult[transfer.Snapshot](t, session, "remote_poll", map[string]any{
+		return toolResult[transfer.Snapshot](t, session, "job_poll", map[string]any{
 			"job": job, "wait_for": waitFor, "yield_time_ms": yield,
 		})
 	}
@@ -88,7 +88,7 @@ esac
 	}
 
 	running := start("remote://prep@alpha/hold")
-	progress := toolResult[map[string]json.RawMessage](t, session, "remote_poll", map[string]any{
+	progress := toolResult[map[string]json.RawMessage](t, session, "job_poll", map[string]any{
 		"job": running.Job, "yield_time_ms": 500,
 	})
 	if string(progress["status"]) != `"running"` || string(progress["bytes_transferred"]) != "7" {
@@ -103,26 +103,26 @@ esac
 		t.Fatalf("unexpected completion wait snapshot: %+v", waited)
 	}
 
-	first := toolResult[transferJobsResult](t, session, "remote_jobs", map[string]any{"limit": 1})
+	first := toolResult[transferJobsResult](t, session, "job_list", map[string]any{"limit": 1})
 	if first.Scope != "gateway_transfers" || len(first.Jobs) != 1 || first.NextCursor == "" {
 		t.Fatalf("unexpected first transfer page: %+v", first)
 	}
-	last := toolResult[transferJobsResult](t, session, "remote_jobs", map[string]any{"limit": 1, "cursor": first.NextCursor})
+	last := toolResult[transferJobsResult](t, session, "job_list", map[string]any{"limit": 1, "cursor": first.NextCursor})
 	if last.Scope != "gateway_transfers" || len(last.Jobs) != 1 || last.NextCursor != "" || last.Jobs[0].Job == first.Jobs[0].Job {
 		t.Fatalf("unexpected last transfer page: %+v", last)
 	}
-	filtered := toolResult[transferJobsResult](t, session, "remote_jobs", map[string]any{"status": "succeeded", "limit": 0})
+	filtered := toolResult[transferJobsResult](t, session, "job_list", map[string]any{"status": "succeeded", "limit": 0})
 	if len(filtered.Jobs) != 1 || filtered.Jobs[0].Job != completed.Job || filtered.NextCursor != "" {
 		t.Fatalf("unexpected filtered transfer page: %+v", filtered)
 	}
-	assertToolError(t, session, "remote_jobs", map[string]any{"status": "exited"}, "")
-	assertToolError(t, session, "remote_jobs", map[string]any{"limit": -1}, "")
-	assertToolError(t, session, "remote_jobs", map[string]any{"cursor": first.NextCursor, "status": "succeeded"}, "")
-	assertToolError(t, session, "remote_poll", map[string]any{"job": running.Job, "cursor": "1"}, "cursor")
-	assertToolError(t, session, "remote_poll", map[string]any{"job": running.Job, "wait_for": "anything"}, "wait_for")
-	assertToolError(t, session, "remote_cancel", map[string]any{"job": "transfer://other-gateway/unknown"}, "")
+	assertToolError(t, session, "job_list", map[string]any{"status": "exited"}, "")
+	assertToolError(t, session, "job_list", map[string]any{"limit": -1}, "")
+	assertToolError(t, session, "job_list", map[string]any{"cursor": first.NextCursor, "status": "succeeded"}, "")
+	assertToolError(t, session, "job_poll", map[string]any{"job": running.Job, "cursor": "1"}, "cursor")
+	assertToolError(t, session, "job_poll", map[string]any{"job": running.Job, "wait_for": "anything"}, "wait_for")
+	assertToolError(t, session, "job_cancel", map[string]any{"job": "transfer://other-gateway/unknown"}, "")
 
-	cancelled := toolResult[transfer.Snapshot](t, session, "remote_cancel", map[string]any{"job": running.Job})
+	cancelled := toolResult[transfer.Snapshot](t, session, "job_cancel", map[string]any{"job": running.Job})
 	if cancelled.Job != running.Job || !cancelled.CancelRequested || cancelled.Status != "running" && cancelled.Status != "cancelled" {
 		t.Fatalf("unexpected cancellation receipt: %+v", cancelled)
 	}
@@ -154,10 +154,10 @@ func TestTransferRejectsInvalidInputs(t *testing.T) {
 		{"remote://prep@alpha/source", "remote://prep@alpha/source/child", []string{"."}, "overlap in the same instance"},
 		{"remote://prep@alpha/source", "remote://run@alpha/target", []string{"../escape"}, ""},
 	} {
-		assertToolError(t, session, "remote_transfer",
+		assertToolError(t, session, "file_transfer",
 			transferInput{SourceBase: test.source, TargetBase: test.target, Files: test.files}, test.want)
 	}
-	assertToolError(t, session, "remote_jobs", map[string]any{"target": ""}, "target must be")
+	assertToolError(t, session, "job_list", map[string]any{"target": ""}, "target must be")
 }
 
 func TestTransferPathsOverlap(t *testing.T) {

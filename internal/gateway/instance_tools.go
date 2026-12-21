@@ -50,10 +50,10 @@ type instanceArchiveInput struct {
 }
 
 func (d *discovery) addInstanceTools(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_instance_list", Description: "List instances on a remote."}, d.instanceList)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_instance_create", Description: "Create an instance on a remote."}, d.instanceCreate)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_instance_update", Description: "Update an instance description."}, d.instanceUpdate)
-	mcp.AddTool(server, &mcp.Tool{Name: "remote_instance_archive", Description: "Archive an instance."}, d.instanceArchive)
+	mcp.AddTool(server, &mcp.Tool{Name: "instance_list", Description: "List instances on a remote."}, d.instanceList)
+	mcp.AddTool(server, &mcp.Tool{Name: "instance_create", Description: "Create an instance on a remote."}, d.instanceCreate)
+	mcp.AddTool(server, &mcp.Tool{Name: "instance_update", Description: "Update an instance description."}, d.instanceUpdate)
+	mcp.AddTool(server, &mcp.Tool{Name: "instance_archive", Description: "Archive an instance."}, d.instanceArchive)
 }
 
 func (d *discovery) instanceList(ctx context.Context, _ *mcp.CallToolRequest, input instanceListInput) (*mcp.CallToolResult, instanceListResult, error) {

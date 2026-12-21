@@ -27,7 +27,7 @@ type transferInput struct {
 
 func (d *discovery) addTransferTool(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "remote_transfer", Description: "Stream files between instances or between an instance and a configured local directory.",
+		Name: "file_transfer", Description: "Stream files between instances or between an instance and a configured local directory.",
 	}, d.startTransfer)
 }
 

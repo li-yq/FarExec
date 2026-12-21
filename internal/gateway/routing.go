@@ -131,7 +131,7 @@ func requestError(alias, method string, params any, err error) error {
 	case !mayHaveRun:
 		message += ". The request was not sent"
 	case method == "exec.start":
-		message += unknownOutcome + ". Check remote_jobs before resubmitting"
+		message += unknownOutcome + ". Check job_list before resubmitting"
 	case method == "exec.cancel", method == "instance.create", method == "instance.update",
 		method == "instance.archive", method == "fs.write":
 		message += unknownOutcome

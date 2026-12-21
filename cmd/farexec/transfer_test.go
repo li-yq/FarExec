@@ -92,16 +92,16 @@ func TestMCPTransfer(t *testing.T) {
 	}
 	localRootURI := (&url.URL{Scheme: "file", Path: localRoot}).String()
 	escapeBaseURI := (&url.URL{Scheme: "file", Path: escapeLink}).String()
-	localToolError(t, gateway, "remote_transfer", "regular files and directories", map[string]any{
+	localToolError(t, gateway, "file_transfer", "regular files and directories", map[string]any{
 		"source_base": localRootURI, "target_base": transferSource + "/workspace/escape-out", "files": []string{"escape-link"},
 	})
-	localToolError(t, gateway, "remote_transfer", "links or mounts", map[string]any{
+	localToolError(t, gateway, "file_transfer", "links or mounts", map[string]any{
 		"source_base": localRootURI, "target_base": transferSource + "/workspace/escape-out", "files": []string{"escape-link/secret.txt"},
 	})
-	localToolError(t, gateway, "remote_transfer", "links or mounts", map[string]any{
+	localToolError(t, gateway, "file_transfer", "links or mounts", map[string]any{
 		"source_base": escapeBaseURI, "target_base": transferSource + "/workspace/escape-out", "files": []string{"secret.txt"},
 	})
-	localToolError(t, gateway, "remote_transfer", "links or mounts", map[string]any{
+	localToolError(t, gateway, "file_transfer", "links or mounts", map[string]any{
 		"source_base": transferSource + "/workspace", "target_base": escapeBaseURI, "files": []string{"source #"},
 	})
 	assertTransferAbsent(t, filepath.Join(alpha, "escape-out"))
@@ -119,7 +119,7 @@ func TestMCPTransfer(t *testing.T) {
 	query := map[string]any{"status": "failed", "limit": 1}
 	remaining := map[string]transferSnapshot{collision.Job: collision, missing.Job: missing, rejected.Job: rejected}
 	for len(remaining) != 0 {
-		page := localResult[transferJobList](t, gateway, "remote_jobs", query)
+		page := localResult[transferJobList](t, gateway, "job_list", query)
 		if page.Scope != "gateway_transfers" || len(page.Jobs) != 1 || (page.NextCursor != "") != (len(remaining) > 1) {
 			t.Fatalf("unexpected transfer list page: %+v", page)
 		}
@@ -135,7 +135,7 @@ func TestMCPTransfer(t *testing.T) {
 func TestMCPTransferPollAndCancel(t *testing.T) {
 	gateway, configPath, _, _, _ := transferConfigFixture(t, true)
 	// Ordinary jobs share the MCP tools with transfers and keep their executor scope.
-	ordinary := localResult[localJobResult](t, gateway, "remote_exec", map[string]any{
+	ordinary := localResult[localJobResult](t, gateway, "job_start", map[string]any{
 		"target": transferTarget, "command": "printf ready", "yield_time_ms": 0,
 	})
 	ordinary = finishLocalJob(t, gateway, ordinary.Job, ordinary.NextCursor)
@@ -152,7 +152,7 @@ func TestMCPTransferPollAndCancel(t *testing.T) {
 		waited.Status != "running" || waited.CancelRequested || waited.BytesTransferred != 0 {
 		t.Fatalf("poll with a 40 ms budget took %v: %+v", elapsed, waited)
 	}
-	listed := localResult[transferJobList](t, gateway, "remote_jobs", map[string]any{})
+	listed := localResult[transferJobList](t, gateway, "job_list", map[string]any{})
 	if listed.Scope != "gateway_transfers" || listed.NextCursor != "" || len(listed.Jobs) != 1 ||
 		listed.Jobs[0].Job != job.Job || listed.Jobs[0].Status != "running" {
 		t.Fatalf("unexpected gateway jobs: %+v", listed)
@@ -161,7 +161,7 @@ func TestMCPTransferPollAndCancel(t *testing.T) {
 		localJobList
 		Target string `json:"target"`
 		Scope  string `json:"scope"`
-	}](t, gateway, "remote_jobs", map[string]any{"target": transferTarget})
+	}](t, gateway, "job_list", map[string]any{"target": transferTarget})
 	if executor.Target != transferTarget || executor.Scope != "executor_connection" || len(executor.Jobs) != 1 {
 		t.Fatalf("unexpected executor jobs: %+v", executor)
 	}
@@ -171,7 +171,7 @@ func TestMCPTransferPollAndCancel(t *testing.T) {
 		listedJob.Output != "" || listedJob.NextCursor != "" || listedJob.OutputEOF {
 		t.Fatalf("unexpected executor job summary: %+v", listedJob)
 	}
-	cancel := localResult[transferSnapshot](t, gateway, "remote_cancel", map[string]any{"job": job.Job})
+	cancel := localResult[transferSnapshot](t, gateway, "job_cancel", map[string]any{"job": job.Job})
 	if cancel.Job != job.Job || !cancel.CancelRequested {
 		t.Fatalf("unexpected cancel acknowledgement: %+v", cancel)
 	}
@@ -189,8 +189,8 @@ func TestMCPTransferPollAndCancel(t *testing.T) {
 	}
 	ctx2, session2 := connectGateway(t, exec.Command(binary, "gateway", "--config", configPath))
 	gateway2 := localTestGateway{ctx: ctx2, session: session2}
-	localToolError(t, gateway2, "remote_poll", "unavailable", map[string]any{"job": terminal.Job, "yield_time_ms": 0})
-	localToolError(t, gateway2, "remote_cancel", "unavailable", map[string]any{"job": terminal.Job})
+	localToolError(t, gateway2, "job_poll", "unavailable", map[string]any{"job": terminal.Job, "yield_time_ms": 0})
+	localToolError(t, gateway2, "job_cancel", "unavailable", map[string]any{"job": terminal.Job})
 }
 
 func transferConfigFixture(t *testing.T, blockPull bool) (localTestGateway, string, string, string, string) {
@@ -259,7 +259,7 @@ command = ["/bin/sh", %q, %q, %q, "farexec"]
 	ctx, session := connectGateway(t, exec.Command(binary, "gateway", "--config", configPath))
 	gateway := localTestGateway{ctx: ctx, session: session}
 	for _, alias := range []string{"alpha", "beta"} {
-		created := localResult[localInstanceResult](t, gateway, "remote_instance_create", map[string]any{
+		created := localResult[localInstanceResult](t, gateway, "instance_create", map[string]any{
 			"target": "remote://" + alias, "name": "run",
 		})
 		if created.URI != "remote://run@"+alias {
@@ -275,7 +275,7 @@ func startTransfer(t *testing.T, gateway localTestGateway, source, target string
 	if overwrite {
 		args["overwrite"] = true
 	}
-	job := localResult[transferSnapshot](t, gateway, "remote_transfer", args)
+	job := localResult[transferSnapshot](t, gateway, "file_transfer", args)
 	ref, ok := strings.CutPrefix(job.Job, "transfer://")
 	host, id, slash := strings.Cut(ref, "/")
 	if !ok || !slash || host == "" || id == "" || strings.Contains(id, "/") {
@@ -286,7 +286,7 @@ func startTransfer(t *testing.T, gateway localTestGateway, source, target string
 
 func pollTransfer(t *testing.T, gateway localTestGateway, job string, yieldMS int) transferSnapshot {
 	t.Helper()
-	result := localResult[transferSnapshot](t, gateway, "remote_poll", map[string]any{
+	result := localResult[transferSnapshot](t, gateway, "job_poll", map[string]any{
 		"job": job, "yield_time_ms": yieldMS, "wait_for": "completion",
 	})
 	if result.Job != job {
@@ -318,7 +318,7 @@ func execTransfer(t *testing.T, gateway localTestGateway, source, target string,
 
 func archiveTransferInstance(t *testing.T, gateway localTestGateway, target string) {
 	t.Helper()
-	archived := localResult[localInstanceResult](t, gateway, "remote_instance_archive", map[string]any{"target": target})
+	archived := localResult[localInstanceResult](t, gateway, "instance_archive", map[string]any{"target": target})
 	if archived.URI != target || !archived.Archived {
 		t.Fatalf("unexpected archive result: %+v", archived)
 	}
