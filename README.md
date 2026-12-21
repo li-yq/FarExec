@@ -33,7 +33,12 @@ go build -o ./farexec ./cmd/farexec
 
 `farexec version` 输出模块版本、Git 提交和构建时是否有未提交改动。没有发布版本时通常显示 `(devel)`，没有 Git 构建信息时相应字段显示 `unknown`。可在 Gateway 所在机器执行 `farexec version`，并用 `ssh -T alpha farexec version` 手动查询远端。Gateway 建立连接时不会查询版本。
 
-每次推送到 GitHub 时，**Test and build** 工作流会运行启用竞态检测的 Go 测试，并构建静态链接的 Linux x86-64 可执行文件。测试通过后可在该次运行的 **Artifacts** 中下载 `farexec-linux-amd64`。解开下载包中的 `farexec-linux-amd64.tar.gz` 可得到带执行权限的 `farexec`。
+每次推送到 GitHub 时，**Test and build** 工作流会运行启用竞态检测的 Go 测试，并构建静态链接的 Linux x86-64 可执行文件。工作流成功后，从该次运行的 **Artifacts** 直接下载 `farexec-linux-amd64`，无需解压。在下载目录中设置执行权限并检查版本。
+
+```sh
+chmod +x farexec-linux-amd64
+./farexec-linux-amd64 version
+```
 
 在支持 bwrap 的 Linux 主机上，可启用真实隔离测试。测试使用临时配置和工作区，无需登录 SSH 或连接集群。
 
