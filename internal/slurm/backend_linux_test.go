@@ -151,6 +151,9 @@ func TestSubmissionAndLogResume(t *testing.T) {
 		t.Fatalf("start = %+v, %v", submitted, err)
 	}
 	job := jobs.JobParams{Instance: "run", Executor: b.name, JobID: submitted.JobID}
+	if len(job.JobID) != len("YYYYMMDD-abcdefgh") {
+		t.Fatalf("unexpected Slurm ID %s", job.JobID)
+	}
 	log := f.jobPath(job, logName)
 	args := f.read(t, "sbatch.args")
 	for _, want := range []string{"--cpus-per-task=4", "--parsable", "--open-mode=append",
@@ -446,6 +449,11 @@ func TestListUsesActiveBucketAndReadsHistoryByDay(t *testing.T) {
 	sameDay := makeRecord(base.Add(-time.Hour), "z", true)
 	older := makeRecord(base.AddDate(0, 0, -1), "a", true)
 	active := makeRecord(base.AddDate(0, 0, -2), "a", false)
+	for _, existing := range []record{newest, active} {
+		if _, err := b.prepare(existing, "exit 1"); err != errIDCollision {
+			t.Fatalf("reused job ID %s: %v", existing.ID, err)
+		}
+	}
 	corrupt := makeRecord(base.AddDate(0, 0, -3), "a", true)
 	path := filepath.Join(f.root, "run", "jobs", b.name, doneBucket, corrupt.ID, recordName)
 	if err := os.WriteFile(path, []byte("invalid record"), 0600); err != nil {

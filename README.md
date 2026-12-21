@@ -158,6 +158,8 @@ type = "local"
 
 `yield_time_ms` 限制本次调用的等待时间，`timeout_ms` 限制作业运行时间。 `remote_exec` 和 `remote_poll` 默认等待输出。设置 `wait_for="completion"` 可在预算内继续等待终态。local 作业首次只有少量输出时，会在剩余预算内多等最多 40 ms，短任务通常能同时返回退出码和输出。Slurm 的零等待轮询返回已确认的状态和可用日志，同时在后台刷新。轮询至作业进入终态且 `output_eof` 为真。command 模式下，local 作业和日志只在原 RPC 连接上可查。socket 模式下，能访问同一 Server 的客户端均可查询和取消 local 作业，断线后作业继续运行。工作区文件跨调用保留，独立沙箱内的 `/tmp` 不共享。
 
+新作业使用 8 位小写 Base32 随机串。local ID 形如 `j-k4m7q2vz`，Slurm ID 形如 `20261221-k4m7q2vz`，日期为 UTC。传输引用形如 `transfer://b5t3ny2x/k4m7q2vz`。请保存完整的 `job` URI 用于查询和取消。
+
 查询命令作业时给 `remote_jobs` 指定远端或实例 URI。省略 `target` 只列出当前 Gateway 的传输任务。local 作业将标准输出和错误输出合并，每个作业只保留最近 256 KiB，单次轮询最多读取 64 KiB。若游标指向的内容已被覆盖，结果中会包含 `truncated=true`。作业结束后，从返回最后一页起约 1 分钟回收剩余日志，未读完的日志最多保留 30 分钟。每个 local 执行器在所属 RPC 连接或共享 Server 上最多为已完成作业保留 16 MiB 日志，超过时先回收已读完的日志，同类按完成顺序回收。每个 local 执行器在所属 RPC 连接或共享 Server 上最多保留最近完成的 4096 条摘要，淘汰摘要也会释放对应日志。摘要保留期间，轮询仍会返回作业状态和退出码，`output_expired=true` 表示日志已回收。需要完整或长期保存的日志请写入工作区。
 
 作业结束后可以在 Executor 所在主机上直接查看持久文件。此命令继承标准流并返回程序退出码，不创建作业记录。
@@ -197,9 +199,9 @@ cpus = { default = 1, min = 1, max = 8 }
 
 提交时设置 `executor="batch"`，可选 `options={"cpus":4}`。Slurm 的运行期限由站点的 walltime 决定。`timeout_ms` 仅适用于 local。返回的作业引用形如 `job://demo@dev/batch/<id>`，可在新连接上通过 `remote_poll` 续读日志。`remote_jobs` 在启用 Slurm 的远端合并持久作业和当前连接的 local 作业。
 
-Slurm 作业目录使用 `<instances.metadata_storage>/<实例名>/jobs/<执行器>/{active,done}/<date-hash>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
+Slurm 作业目录使用 `<instances.metadata_storage>/<实例名>/jobs/<执行器>/{active,done}/<job_id>/`。终态持久化后目录移入 `done`，作业引用保持有效。`remote_jobs(target=..., status="active")` 只查排队、运行和提交结果未确认的作业。历史分页根据目录名中的 UTC 日期跳过较早记录。升级前请等旧目录布局中的活跃 Slurm 作业结束，并留存需要的历史记录。新布局从 `active/` 和 `done/` 读取记录。
 
-提交准备中断可能留下与 `active/` 同级的 `.prepare-<date-hash>/`，这些目录不参与作业列表和归档检查。若旧版在 `active/` 中留下缺少 `job.json` 的目录，列表和归档会报告存储错误。请先核对调度器和记账记录中的 `farexec-<date-hash>` Comment，确认提交情况后再处理遗留目录。
+提交准备中断可能留下与 `active/` 同级的 `.prepare-<job_id>/`，这些目录不参与作业列表和归档检查。若旧版在 `active/` 中留下缺少 `job.json` 的目录，列表和归档会报告存储错误。请先按作业 ID 在调度器和记账记录中核对 Comment，确认提交情况后再处理遗留目录。
 
 Slurm 站点需要 `sbatch`、`squeue`、`sacct`、`scancel` 和允许用户读取自己作业的记账服务，`AccountingStoreFlags` 须包含 `job_comment`。站点须确保 FarExec 作业不会被自动或手动重排队。示例通过 `--no-requeue` 请求禁用自动重排队，管理员还需核对站点策略。提交端和计算节点需共享实例目录，并能访问相同路径下的 FarExec 二进制和远端配置。登录节点和计算节点之间的共享文件系统需要支持跨节点的 `flock` 互斥和原子重命名。升级时请先退出仍在使用旧版提交流程的 Executor。
 

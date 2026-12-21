@@ -3,7 +3,6 @@ package slurm
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"farexec/internal/instance"
+	"farexec/internal/jobid"
 	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 )
@@ -116,12 +116,16 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	}
 	defer release()
 	now := time.Now()
-	id := jobDay(now) + "-" + strings.ToLower(rand.Text())
-	r := record{
-		Instance: p.Instance, Executor: b.name, ID: id, Comment: "farexec-" + id,
-		SubmittedAt: now, SubmissionClusters: submissionClusters(argv),
+	r := record{Instance: p.Instance, Executor: b.name, SubmittedAt: now, SubmissionClusters: submissionClusters(argv)}
+	var dir string
+	for {
+		r.ID = jobDay(now) + "-" + jobid.Suffix()
+		r.Comment = "farexec-" + r.ID
+		dir, err = b.prepare(r, b.script(p))
+		if err != errIDCollision {
+			break
+		}
 	}
-	dir, err := b.prepare(r, b.script(p))
 	if err != nil {
 		return jobs.Snapshot{}, err
 	}
@@ -183,7 +187,7 @@ func (b *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 			reason = "Slurm sbatch did not return a usable receipt"
 		}
 	}
-	return jobs.Snapshot{}, rpc.PublicError(reason + ". Slurm submission is unconfirmed for job " + id + ". Check the job list for recovery")
+	return jobs.Snapshot{}, rpc.PublicError(reason + ". Slurm submission is unconfirmed for job " + r.ID + ". Check the job list for recovery")
 }
 
 func definiteRejection(err error, diagnostic string) bool {

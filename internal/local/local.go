@@ -3,15 +3,14 @@ package local
 
 import (
 	"context"
-	"crypto/rand"
 	"math"
 	"os/exec"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"farexec/internal/jobid"
 	"farexec/internal/jobs"
 	"farexec/internal/rpc"
 )
@@ -101,7 +100,7 @@ func (m *Backend) Start(ctx context.Context, p jobs.StartParams) (jobs.Snapshot,
 	closed := m.closed
 	if !closed {
 		for {
-			j.id = "j-" + strings.ToLower(rand.Text())
+			j.id = "j-" + jobid.Suffix()
 			if m.jobs[j.id] == nil {
 				break
 			}

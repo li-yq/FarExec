@@ -3,13 +3,14 @@ package transfer
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"farexec/internal/jobid"
 )
 
 const (
@@ -47,7 +48,7 @@ type Manager struct {
 
 func New() *Manager {
 	return &Manager{
-		prefix: "transfer://" + strings.ToLower(rand.Text()) + "/",
+		prefix: "transfer://" + jobid.Suffix() + "/",
 		jobs:   make(map[string]*job),
 	}
 }
@@ -103,7 +104,7 @@ func (m *Manager) run(run func(*job)) (*job, error) {
 	closed := m.closed
 	if !closed {
 		for {
-			j.snapshot.Job = m.prefix + strings.ToLower(rand.Text())
+			j.snapshot.Job = m.prefix + jobid.Suffix()
 			if m.jobs[j.snapshot.Job] == nil {
 				break
 			}

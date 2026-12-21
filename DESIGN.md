@@ -281,9 +281,11 @@ Gateway 不向模型返回私有连接配置、环境凭据或完整 SSH 命令�
 
 | 任务 | URI 示例 | 管理者与恢复范围 |
 |---|---|---|
-| local | `job://prep@alpha/local/j-456` | Executor 内存管理，stdio 仅当前连接可见，socket 由同一 Server 的客户端共享 |
-| Slurm | `job://run@beta/batch/20261218-83aeac51` | Slurm 后端，使用同一远端映射和执行器名称跨连接、跨客户端恢复 |
-| 传输 | `transfer://gw-7/t-789` | 启动它的 Gateway 进程，`gw-7` 标识该次进程生命周期 |
+| local | `job://prep@alpha/local/j-k4m7q2vz` | Executor 内存管理，stdio 仅当前连接可见，socket 由同一 Server 的客户端共享 |
+| Slurm | `job://run@beta/batch/20261218-k4m7q2vz` | Slurm 后端，使用同一远端映射和执行器名称跨连接、跨客户端恢复 |
+| 传输 | `transfer://b5t3ny2x/k4m7q2vz` | 启动它的 Gateway 进程，`b5t3ny2x` 标识该次进程生命周期 |
+
+新 ID 的随机段使用 8 位小写 Base32（40 位随机数）。local 和传输在各自管理器中对保留的记录查重。传输 URI 的第一段在 Gateway 启动时生成，第二段按任务生成。Slurm 按 UTC 日生成带日期的 ID。在准备目录占用该 ID 后，依次检查 `active` 和 `done`，重名时在调用 `sbatch` 前重新生成。调度器 Comment 直接使用 `farexec-<job_id>`。目录查重仅覆盖同一实例和执行器，跨实例恢复时仍须核对调度器的匹配结果。
 
 执行器名和 ID 各占一个非空路径段，遵循第 3.3 节的路径编码规则。后端自行生成 ID，在同一实例和执行器下不得复用。Gateway 不解析 ID 中的日期或连字符。Slurm 原生 JobID 由后端另存。首版假定执行器名称稳定，删除或改名后按未知执行器处理，不迁移旧引用，也不回退到默认执行器。
 
@@ -375,16 +377,16 @@ Gateway 选择 `beta` 的连接，将实例名与命令发送给远端。`exec.s
 
 ```jsonl
 {"jsonrpc":"2.0","id":41,"method":"exec.start","params":{"instance":"run","command":"python src/main.py --config configs/default.yaml","workdir":"/workspace","executor":"batch","options":{"cpus":4}}}
-{"jsonrpc":"2.0","id":41,"result":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false,"cancel_requested":false}}
-{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","cursor":"0","wait_ms":900,"wait_for":"output"}}
-{"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"20261218-83aeac51","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
+{"jsonrpc":"2.0","id":41,"result":{"instance":"run","executor":"batch","job_id":"20261218-k4m7q2vz","status":"queued","exit_code":null,"output":"","next_cursor":"0","output_eof":false,"cancel_requested":false}}
+{"jsonrpc":"2.0","id":42,"method":"exec.poll","params":{"instance":"run","executor":"batch","job_id":"20261218-k4m7q2vz","cursor":"0","wait_ms":900,"wait_for":"output"}}
+{"jsonrpc":"2.0","id":42,"result":{"instance":"run","executor":"batch","job_id":"20261218-k4m7q2vz","status":"running","exit_code":null,"output":"Ready\n","next_cursor":"6","output_eof":false,"cancel_requested":false}}
 ```
 
 Gateway 将作业标识与远端别名组装为 URI 交给客户端。下一次会话可将上次保存的 Slurm 作业引用和日志位置交给 `remote_poll`。
 
 ```json
 {
-  "job": "job://run@beta/batch/20261218-83aeac51",
+  "job": "job://run@beta/batch/20261218-k4m7q2vz",
   "cursor": "6",
   "yield_time_ms": 30000,
   "wait_for": "completion"
@@ -412,11 +414,11 @@ JSON-RPC 的 `id` 仅用于关联本次请求和响应。首版 Gateway 不自�
 
 Slurm 后端在工作区外持久化作业记录和日志，换用登录节点后可从共享存储恢复。作业引用用于近期跟踪。需长期保留的日志、结果和检查点由用户命令写入实例工作区，后续通过文件工具访问。首版不自动清理作业记录。
 
-Executor 在 `<instances.metadata_storage>/<instance>/jobs/<executor>/.prepare-<date-hash>/` 写入并同步 `run.sh`、`output.log` 和 `job.json`，再将整个目录原子移入 `active/<date-hash>/`。同步两个父目录后才调用 `sbatch`。准备中断遗留的临时目录不参与列表和归档检查。已发布的作业缺少记录时，列表和归档均报告存储错误。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
+Executor 在 `<instances.metadata_storage>/<instance>/jobs/<executor>/.prepare-<job_id>/` 写入并同步 `run.sh`、`output.log` 和 `job.json`，再将整个目录原子移入 `active/<job_id>/`。同步两个父目录后才调用 `sbatch`。准备中断遗留的临时目录不参与列表和归档检查。已发布的作业缺少记录时，列表和归档均报告存储错误。日期使用 UTC 的 `YYYYMMDD`。提交结果未确认的记录留在 `active`。终态或拒绝记录写入磁盘后，作业目录原子移动到同级 `done/` 中，原作业 URI 和日志游标仍然有效。批处理脚本用明确的程序和配置路径调用 `farexec exec`，保留参数边界和退出状态。用户命令只交给实例内的 shell 解释。计算节点启动时读取当时的站点配置和工作区，首版不保存配置或工作区快照。
 
 #### 5.4.2 提交与回执恢复
 
-**已确定** 先记录提交意图，再调用 `sbatch`。后端用唯一的 Comment 关联远端记录与调度器作业。提交意图属于后端内部记录，尚未确认调度器接收时不能报告 `queued`。
+**已确定** 先记录提交意图，再调用 `sbatch`。后端用 Comment 关联远端记录与调度器作业。提交意图属于后端内部记录，尚未确认调度器接收时不能报告 `queued`。
 
 1. 校验实例和资源，分配 FarExec 作业 ID，保存标识、提交时间和关联值，准备脚本和日志路径。
 2. 在站点命令后追加 `--parsable`、`--comment=<token>`、`--output=<absolute-log-path>`、指向同一文件的 `--error`、`--open-mode=append` 和脚本路径。
@@ -516,7 +518,7 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 
 ```json
 {
-  "job": "transfer://gw-7/t-789",
+  "job": "transfer://b5t3ny2x/k4m7q2vz",
   "status": "running",
   "bytes_transferred": 536870912
 }
@@ -526,13 +528,13 @@ Gateway 保持两端 stderr 畅通，复制完毕后关闭接收端 stdin 并等
 
 ```json
 {
-  "job": "transfer://gw-7/t-789",
+  "job": "transfer://b5t3ny2x/k4m7q2vz",
   "yield_time_ms": 30000,
   "wait_for": "completion"
 }
 ```
 
-取消工具等待不影响传输。`remote_cancel(job="transfer://gw-7/t-789")` 请求停止中转并清理两端进程，确认终止后才报告已取消，并提示目标端可能存在部分写入。Gateway 退出后无法恢复该任务，重新传输前需核对目标目录。
+取消工具等待不影响传输。`remote_cancel(job="transfer://b5t3ny2x/k4m7q2vz")` 请求停止中转并清理两端进程，确认终止后才报告已取消，并提示目标端可能存在部分写入。Gateway 退出后无法恢复该任务，重新传输前需核对目标目录。
 
 ## 7. 待定问题和实现顺序
 

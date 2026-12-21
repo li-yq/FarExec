@@ -27,6 +27,7 @@ const (
 	jobDateLayout = "20060102"
 )
 
+var errIDCollision = errors.New("Slurm job ID already exists")
 var validJobID = regexp.MustCompile(`^[0-9]{8}-[a-z0-9]+$`)
 
 type jobKey struct {
@@ -171,12 +172,29 @@ func (b *Backend) prepare(r record, script string) (string, error) {
 	if err != nil {
 		return "", errStorage
 	}
-	_ = done.Close()
+	defer done.Close()
 	// Only published directories are submission intents. A crash during
 	// preparation leaves a private sibling outside both job buckets.
 	stage := ".prepare-" + r.ID
-	if err := unix.Mkdirat(int(executorDir.Fd()), stage, 0700); err != nil {
+	if err := unix.Mkdirat(int(executorDir.Fd()), stage, 0700); errors.Is(err, unix.EEXIST) {
+		return "", errIDCollision
+	} else if err != nil {
 		return "", errStorage
+	}
+	// The stage reserves this ID against other submitters. Check active
+	// before done so a concurrent terminal move cannot hide an existing job.
+	for _, bucket := range []*os.File{active, done} {
+		var stat unix.Stat_t
+		err := unix.Fstatat(int(bucket.Fd()), r.ID, &stat, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil {
+			if unix.Unlinkat(int(executorDir.Fd()), stage, unix.AT_REMOVEDIR) != nil {
+				return "", errStorage
+			}
+			return "", errIDCollision
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return "", errStorage
+		}
 	}
 	dir, err := openDir(executorDir, stage, false)
 	if err != nil {
